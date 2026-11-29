@@ -657,6 +657,11 @@ extern "C" {
     // map llama_internal_get_tensor_map exposes). AI-assisted edit, human-designed.
     LLAMA_API struct ggml_tensor * llama_model_get_tensor(const struct llama_model * model, const char * name);
 
+    // continuum: true when a loaded weight sits in one of the CPU device's extra buffer types
+    // (CPU_REPACK). Read from each weight's actual buffer, not from load flags. Training's backward
+    // needs the standard layout, so every learn entry refuses on it (llama_context::opt_untrainable).
+    LLAMA_API bool llama_model_weights_repacked(const struct llama_model * model);
+
     // Get the model's RoPE frequency scaling factor
     LLAMA_API float llama_model_rope_freq_scale_train(const struct llama_model * model);
 

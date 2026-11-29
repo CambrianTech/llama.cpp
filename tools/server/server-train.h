@@ -65,7 +65,7 @@ std::string confine_out(const std::string & dir, const std::string & name);
 // on the CPU sits in a repacked buffer (CPU_REPACK) whose layout only the CPU kernels read, and the
 // backward needs the standard one. One check for every training path (/train, /learn, a learn on a
 // completion), so they refuse alike instead of failing differently (continuum card 5b497852).
-std::string train_repack_refusal(const llama_model * model, const common_params & params);
+std::string train_repack_refusal(const llama_model * model);
 
 class server_trainer {
 public:

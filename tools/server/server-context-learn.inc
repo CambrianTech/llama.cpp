@@ -92,7 +92,7 @@
         if (id < 0 || (size_t) id >= params_base.lora_adapters.size() || !params_base.lora_adapters[id].ptr) {
             return refuse("invalid", "preflight requires a loaded shadow");
         }
-        if (const auto why = train_repack_refusal(model_tgt, params_base); !why.empty()) {
+        if (const auto why = train_repack_refusal(model_tgt); !why.empty()) {
             return refuse("unsupported", why);
         }
         const int64_t reply_rows = body.value("reply_rows", int64_t(0));
@@ -384,7 +384,7 @@
         };
         // the same refusal /train gives: repacked CPU weights fail the backward (x86) or crash
         // the copy to Metal (an M5 at -ngl 0), card 5b497852
-        if (const std::string why = train_repack_refusal(model_tgt, params_base); !why.empty()) {
+        if (const std::string why = train_repack_refusal(model_tgt); !why.empty()) {
             return refused(why);
         }
         auto & loras = params_base.lora_adapters;

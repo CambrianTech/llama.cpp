@@ -63,6 +63,32 @@ size_t llama_model_weight_backend_bytes(const llama_model * model, size_t i) {
 // a fresh expert's bytes into a sub-range of its buffer at runtime (no model reload).
 // Same lookup as llama_model::get_tensor, but the vector holds non-const ggml_tensor*
 // (like llama_internal_get_tensor_map), so the pointee stays writable even off a const model.
+// One owner of "can a backward run through these weights": a weight in a CPU extra buffer type is
+// laid out for the CPU forward kernels only, so a backward node that reads it has no backend and the
+// scheduler asserts (GGML_ASSERT(*cur_backend_id != -1), IntelMac on continuum c15004444, 2026-11-29).
+bool llama_model_weights_repacked(const llama_model * model) {
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    ggml_backend_reg_t reg = cpu ? ggml_backend_dev_backend_reg(cpu) : nullptr;
+    const auto extra_bufts_of = reg ? (ggml_backend_dev_get_extra_bufts_t)
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_dev_get_extra_bufts") : nullptr;
+    ggml_backend_buffer_type_t * extra = extra_bufts_of ? extra_bufts_of(cpu) : nullptr;
+    if (!extra || !*extra) {
+        return false;
+    }
+    for (const auto & [name, weight] : model->tensors_by_name) {
+        if (!weight->buffer) {
+            continue;
+        }
+        const ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(weight->buffer);
+        for (ggml_backend_buffer_type_t * e = extra; *e; ++e) {
+            if (*e == buft) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 struct ggml_tensor * llama_model_get_tensor(const llama_model * model, const char * name) {
     for (const auto & it : model->tensors_by_name) {
         if (it.first == name) {
