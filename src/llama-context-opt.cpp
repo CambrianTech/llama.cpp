@@ -90,9 +90,16 @@ static bool llama_would_set_param(const struct ggml_tensor * tensor, llama_opt_p
 // serving context that fails it is refused by name, never asserted (an F16 copy of a shadow killed
 // the serving process at the old asserts: Fable on fork #85, 2026-11-07, exit 134).
 const char * llama_context::opt_untrainable(const llama_adapter_lora * adapter, const struct llama_opt_params & lopt_params) const {
-    if (llama_model_weights_repacked(&model)) {
-        return "base weights sit in a repacked CPU buffer (CPU_REPACK), and training's backward needs the standard "
-               "layout. Serve with every layer offloaded (-ngl all) or with --no-repack.";
+    if (!opt_weights_scanned) {
+        opt_weights_scanned = true;
+        if (const char * buft = llama_model_weights_extra_buft(&model)) {
+            opt_weights_untrainable = std::string("base weights sit in the CPU extra buffer type ") + buft +
+                ", laid out for the CPU forward kernels only, and training's backward needs the standard layout. "
+                "Serve with every layer offloaded (-ngl all) or with --no-repack.";
+        }
+    }
+    if (!opt_weights_untrainable.empty()) {
+        return opt_weights_untrainable.c_str();
     }
     const auto attached = loras->find(const_cast<llama_adapter_lora *>(adapter));
     if (attached == loras->end() || attached->second == 0.0f) {

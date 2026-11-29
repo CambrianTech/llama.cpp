@@ -268,6 +268,10 @@ struct llama_context {
     // why it was refused, copied from ggml_opt_refusal when the epoch stops (llama_opt_failure);
     // empty for the memory gate
     std::string opt_failure;
+    // why the model's weights cannot be trained through, scanned once (weights never change buffer
+    // type after load): empty when none sits in a CPU extra buffer type (opt_untrainable)
+    mutable std::string opt_weights_untrainable;
+    mutable bool        opt_weights_scanned = false;
     // what training may add per GPU device (llama_opt_set_memory_budget); 0 = no cap
     size_t opt_memory_budget = 0;
     // the exact walk's host memory per window (llama_opt_set_walk_host_budget); 0 = no cap

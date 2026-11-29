@@ -439,14 +439,17 @@ json server_trainer::measure(const json & body) const {
 // Metal and crashes in ggml_backend_tensor_copy. With --no-repack the same learn succeeds. The
 // refusal follows where each weight actually landed, never the launch flags: an F32 model or one
 // fully offloaded holds no repacked weight and may learn.
-// The engine owns the fact (llama_model_weights_repacked reads each weight's buffer); this only
-// lets a route refuse before it registers custody or builds an example.
+// The engine owns the fact (llama_model_weights_extra_buft reads each weight's buffer); this only
+// lets a route refuse before it registers custody or builds an example, in the engine's words
+// (llama_context::opt_untrainable gives the same reason at every learn entry).
 std::string train_repack_refusal(const llama_model * model) {
-    if (!llama_model_weights_repacked(model)) {
+    const char * buft = llama_model_weights_extra_buft(model);
+    if (buft == nullptr) {
         return "";
     }
-    return "base weights sit in a repacked CPU buffer (CPU_REPACK), and training's backward needs the standard "
-           "layout. Serve with every layer offloaded (-ngl all) or with --no-repack.";
+    return std::string("base weights sit in the CPU extra buffer type ") + buft +
+           ", laid out for the CPU forward kernels only, and training's backward needs the standard layout. "
+           "Serve with every layer offloaded (-ngl all) or with --no-repack.";
 }
 
 json server_trainer::start(const json & body_in) {
