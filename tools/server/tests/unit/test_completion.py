@@ -501,7 +501,11 @@ def test_completion_unified_late_arrival_overflows():
         early_result = early.result()
     assert late.status_code == 500, "the late request cannot fit beside three requests 40+ tokens ahead"
     assert "Context size has been exceeded" in str(late.body)
-    assert early_result.status_code == 500, "an exceeded context ends every request in the batch"
+    assert early_result.status_code == 500, "the early prompts' request ends with the exceeded context"
+    assert "Context size has been exceeded" in str(early_result.body)
+    # the aggregate 500 names one failure; /slots resets n_decoded on release, so what it shows per slot is release
+    slots = server.make_request("GET", "/slots").body
+    assert len(slots) == 4 and not any(s["is_processing"] for s in slots), "every slot of the overflowed batch is released"
 
 
 @pytest.mark.parametrize(
