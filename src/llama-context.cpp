@@ -2174,6 +2174,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (adapters_restore_uncertain(__func__)) { // Continuum
         return -1;
     }
+    if (opt_beside_graph()) { // Continuum: served beside a retained or pending graph, on every entry (llama-context-learn.cpp)
+        return opt_decode_beside_graph(batch_inp);
+    }
 
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
@@ -4855,9 +4858,6 @@ int llama_context::encode(const llama_batch & batch_inp) {
 }
 
 int llama_context::decode(const llama_batch & batch_inp) {
-    if (opt_beside_graph()) { // Continuum: served beside a retained or pending graph (llama-context-opt.cpp)
-        return opt_decode_beside_graph(batch_inp);
-    }
     llama_batch_compat compat(this, batch_inp);
     return decode(*compat.batch_ext);
 }

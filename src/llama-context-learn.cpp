@@ -360,14 +360,13 @@ bool llama_context::opt_admit_serving_workspace(ggml_backend_buffer_type_t buft,
             ctx.opt_workspace_admission_data);
 }
 
-int llama_context::opt_decode_beside_graph(const llama_batch & batch) {
-    if (!opt_reply || !opt_reply->graph_meta || !opt_workspace_admission || batch.n_tokens <= 0) { return -3; }
-    for (int32_t i = 0; i < batch.n_tokens; ++i) {
-        if (batch.label && batch.label[i] >= 0) { return -3; }
-        const int count = batch.n_seq_id ? batch.n_seq_id[i] : 1;
-        for (int j = 0; j < count; ++j) {
-            if ((batch.seq_id ? batch.seq_id[i][j] : 0) == opt_reply->seq) { return -3; }
-        }
+// Every decode reaches this through decode(const llama_batch_ext &), the one entry llama_decode and llama_process
+// share: since the 11-22 sync the server decodes through llama_process, which skipped the check on llama_decode's
+// compat path, so a neighbour's batch was taken as the reply's retained graph and published no logits.
+int llama_context::opt_decode_beside_graph(const llama_batch_ext & batch) {
+    if (!opt_reply || !opt_reply->graph_meta || !opt_workspace_admission || batch.tokens.empty()) { return -3; }
+    for (const auto & tok : batch.tokens) {
+        if (tok.label >= 0 || tok.seq_ids.count(opt_reply->seq) > 0) { return -3; }
     }
     // Updating shared KV can invalidate tensors retained by the backward graph.
     // Defer without taking the memory owner's queued shifts or copies.

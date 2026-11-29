@@ -341,7 +341,7 @@ struct llama_context {
     ggml_backend_sched_allocation_callback opt_workspace_admission = nullptr;
     void * opt_workspace_admission_data = nullptr;
     static bool opt_admit_serving_workspace(ggml_backend_buffer_type_t buft, size_t required, size_t held, void * data);
-    int opt_decode_beside_graph(const llama_batch & batch);
+    int opt_decode_beside_graph(const llama_batch_ext & batch);
     bool opt_learn_begin(llama_seq_id seq, llama_pos n_cached, const llama_token * tokens,
             const llama_token * labels, int32_t n, const llama_token * restore_tokens, int32_t n_restore, ggml_opt_result_t result);
     llama_opt_learn_status opt_learn_step();
