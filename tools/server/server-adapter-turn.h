@@ -36,3 +36,14 @@ inline std::optional<size_t> server_adapter_turn(const std::vector<server_batch_
     }
     return oldest;
 }
+
+// Whether `slot` may join the batch being built: the batch's own slot once one added tokens, else the
+// processing holder, decides by its `can_batch_with`. A slot always batches with itself: a decision
+// slot refuses every other slot (its head reads the whole batch), and asked of itself as the holder
+// it refused its own prompt, so a lone decision was never batched and update_slots spun on an empty
+// batch forever (test_systemone[clef] on every Server run since 2026-11-27).
+template <typename Slot>
+bool server_batches_with(const Slot * batched, const Slot * holder, Slot & slot) {
+    const Slot * reference = batched ? batched : (holder && holder->is_processing() ? holder : nullptr);
+    return reference == nullptr || reference == &slot || reference->can_batch_with(slot);
+}

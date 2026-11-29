@@ -4197,11 +4197,7 @@ private:
         const int64_t t_batch_us = ggml_time_us();
         server_slot * holder = nullptr;
         // the slot a candidate must batch with: the batch's own slot once one added tokens, else the holder
-        const auto batches_with = [&](server_slot & slot) {
-            const server_slot * reference = slot_batched ? slot_batched
-                : (holder && holder->is_processing() ? holder : nullptr);
-            return reference == nullptr || reference->can_batch_with(slot);
-        };
+        const auto batches_with = [&](server_slot & slot) { return server_batches_with<server_slot>(slot_batched, holder, slot); };
         {
             std::vector<server_batch_claim> claims;
             claims.reserve(slots.size());
