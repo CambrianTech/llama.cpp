@@ -17,8 +17,8 @@ shadow = engine.fresh()
 reply = "Topeka is the capital of Kansas."
 # Refused by name at the first gate that sees repacked weights: the example's preflight (before any
 # custody is registered) or, past it, the learn itself; either way the turn is still served.
-status, plan = engine.post("/learn/preflight", {"engine": engine.engine, "lora_id": shadow["id"], "learn": {"reply": reply}})
-learn = engine.learn(shadow, reply) if status == 200 and plan["refusal"] == "none" else {"reply": reply, "lora_id": shadow["id"], "grant": engine.grant, "lr": 0.001}
+status, plan = engine.post("/learn/preflight", {"engine": engine.engine, "lora_id": shadow["id"], "learn": {"reply": reply}, "prompt": "Which city is the capital of Kansas?"})
+learn = engine.learn(shadow, reply, "Which city is the capital of Kansas?") if status == 200 and plan["refusal"] == "none" else {"reply": reply, "lora_id": shadow["id"], "grant": engine.grant, "lr": 0.001}
 res = engine.ok("/v1/chat/completions", {
     "messages": [{"role": "user", "content": "Which city is the capital of Kansas?"}],
     "max_tokens": 8, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},

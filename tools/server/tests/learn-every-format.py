@@ -19,8 +19,10 @@ train_dir = Path(sys.argv[2])
 U = engine.url
 raw = lambda path, body: engine.request(path, body)[1]
 reply = "Topeka is the capital of Kansas."
+# the prompt each turn below is served after: a learn's preflight prices the whole lesson
+kansas = "The capital of Kansas is"
 shadow = engine.fresh()
-learn = engine.learn(shadow, reply)
+learn = engine.learn(shadow, reply, kansas)
 if "--shadow-retirement" in sys.argv:
     # No competing lane: the duty gate defers only while another slot is processing.
     assert engine.get("/props")["total_slots"] == 1, "shadow-retirement requires an isolated single-slot server"
@@ -30,14 +32,14 @@ if "--shadow-retirement" in sys.argv:
     status, retired = engine.unload(shadow)
     assert status == 200 and retired["success"] and retired["retired"] and retired["id"] == shadow["id"], retired
     shadow = engine.fresh()
-    turn = lambda learn: {"prompt": "The capital of Kansas is", "id_slot": 0, "n_predict": 1, "temperature": 0, "learn": learn}
-    first = engine.ok("/completion", turn(engine.learn(shadow, reply)))
+    turn = lambda learn: {"prompt": kansas, "id_slot": 0, "n_predict": 1, "temperature": 0, "learn": learn}
+    first = engine.ok("/completion", turn(engine.learn(shadow, reply, kansas)))
     assert first["learn"]["success"], first
     # a shadow that learned unloads too: its optimizer is released first (its moments go)
     status, bound = engine.unload(shadow)
     assert status == 200 and bound["success"] and bound["retired"] and bound["id"] == shadow["id"], bound
     shadow = engine.fresh()
-    following = engine.ok("/completion", turn(engine.learn(shadow, reply)))
+    following = engine.ok("/completion", turn(engine.learn(shadow, reply, kansas)))
     assert following["learn"]["success"], following
     print(json.dumps({"unbound_retired": retired, "bound_retired": bound, "next_learn": following["learn"]}))
     engine.close()
@@ -49,8 +51,8 @@ if "--two-minds" in sys.argv:
     other = engine.fresh()
     steps = []
     for adapter in [shadow, other, shadow, other]:
-        turn = {"prompt": "The capital of Kansas is", "id_slot": 0, "n_predict": 1, "temperature": 0,
-                "learn": engine.learn(adapter, reply)}
+        turn = {"prompt": kansas, "id_slot": 0, "n_predict": 1, "temperature": 0,
+                "learn": engine.learn(adapter, reply, kansas)}
         out = engine.ok("/completion", turn)
         assert out["learn"]["success"], out
         steps.append((adapter["id"], out["learn"]["loss"]))
@@ -72,20 +74,20 @@ if "--non-f32-refused" in sys.argv:
     subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), "make-f16-shadow.py"),
                     shadow["path"], str(train_dir / f16_name)], check=True)
     f16 = engine.load(f16_name)
-    turn = lambda learn: {"prompt": "The capital of Kansas is", "id_slot": 0, "n_predict": 1, "temperature": 0, "learn": learn}
+    turn = lambda learn: {"prompt": kansas, "id_slot": 0, "n_predict": 1, "temperature": 0, "learn": learn}
     first = engine.ok("/completion", turn(learn))
     assert first["learn"]["success"], first
     # Refused by name at the first gate that sees the adapter: its preflight, or the learn itself.
-    status, plan = engine.post("/learn/preflight", {"engine": engine.engine, "lora_id": f16["id"], "learn": {"reply": reply}})
+    status, plan = engine.post("/learn/preflight", {"engine": engine.engine, "lora_id": f16["id"], "learn": {"reply": reply}, "prompt": kansas})
     if status == 200 and plan["refusal"] == "none":
-        refused = engine.ok("/completion", turn(engine.learn(f16, reply)))["learn"]
+        refused = engine.ok("/completion", turn(engine.learn(f16, reply, kansas)))["learn"]
         assert not refused["success"] and "non-F32" in refused["failure"], refused
         why = refused["failure"]
     else:
         why = json.dumps(plan)
         assert "F32" in why, (status, plan)
     assert engine.get("/health")["status"] == "ok", "the server still answers after the refusal"
-    again = engine.ok("/completion", turn(engine.learn(shadow, reply)))
+    again = engine.ok("/completion", turn(engine.learn(shadow, reply, kansas)))
     assert again["learn"]["success"], again
     print(json.dumps({"refused": why, "after": again["learn"]["loss"]}))
     engine.close()
@@ -136,6 +138,7 @@ if "--template-replies" in sys.argv:
 if "--fairness" in sys.argv:
     import math, urllib.request
     prompt = "Q: Which city is the capital of Kansas?\nA:"
+    learn = engine.learn(shadow, reply, prompt)  # custody priced for this block's own prompt
     idle = {"prompt": prompt, "id_slot": 0, "n_predict": 1, "temperature": 0, "learn": learn}
     # Calibrate under the contention this test applies: entry and restoration are measured per
     # geometry, cold and warm, and a contended step costs several idle ones. Two idle steps measure
@@ -181,7 +184,7 @@ if "--fairness" in sys.argv:
 
         assert_busy()
         whole = engine.shared_grant(measured, period_ms=engine.max_expiry_ms, share_ppm=1000000)
-        contended = engine.ok("/completion", dict(idle, learn=engine.learn(shadow, reply, grant=whole)))["learn"]
+        contended = engine.ok("/completion", dict(idle, learn=engine.learn(shadow, reply, prompt, grant=whole)))["learn"]
         assert contended["success"], ("a whole-engine grant learns under contention", contended)
         # A step is admitted on its measured entry and debited its measured time when it settles:
         # 1.5 contended steps per period admits one and refuses the next until the period rolls.
@@ -189,7 +192,7 @@ if "--fairness" in sys.argv:
         period_ms = math.ceil(100 * contended["t_ms"])
         tight = engine.shared_grant(contended, period_ms=period_ms,
                                     share_ppm=math.ceil(1.5 * contended["t_ms"] / period_ms * 1000000))
-        learn = engine.learn(shadow, reply, grant=tight)
+        learn = engine.learn(shadow, reply, prompt, grant=tight)
         turn = dict(idle, learn=learn)
         first = engine.ok("/completion", turn)
         assert first["learn"]["success"], first

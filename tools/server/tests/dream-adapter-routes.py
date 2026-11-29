@@ -52,7 +52,7 @@ ok("/lora-adapters/save", {"id": fresh["id"], "name": repeat_name})
 assert hashlib.sha256((train_dir / repeat_name).read_bytes()).hexdigest() == before, "save bytes are unstable without learning"
 learned = ok("/completion", {"prompt": "The capital of Kansas is", "id_slot": 0,
              "n_predict": 1, "temperature": 0,
-             "learn": engine.learn(fresh, "Topeka is the capital of Kansas.")})
+             "learn": engine.learn(fresh, "Topeka is the capital of Kansas.", "The capital of Kansas is")})
 assert learned["learn"]["success"], learned
 # The long reply spans as many resumable chunks as this engine's window holds.
 long_prompt = "The capital of Kansas is"
@@ -60,7 +60,7 @@ long_reply = engine.filling(long_prompt, "A room contains a card and a window. "
 # A queued save must refuse the active shadow even between resumable chunks.
 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
     future = pool.submit(ok, "/completion", {"prompt": long_prompt, "id_slot": 0,
-        "n_predict": 1, "temperature": 0, "learn": engine.learn(fresh, long_reply)})
+        "n_predict": 1, "temperature": 0, "learn": engine.learn(fresh, long_reply, long_prompt)})
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if get("/slots")[0]["is_learning"]:

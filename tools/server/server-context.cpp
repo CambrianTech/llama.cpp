@@ -7836,20 +7836,31 @@ void server_routes::init_routes() {
         auto res = create_response();
         try {
             json body = json::parse(req.body);
-            if (!body.is_object() || body.contains("reply_rows")) {
-                throw std::invalid_argument("preflight requires the example, not caller-computed reply_rows");
+            if (!body.is_object() || body.contains("reply_rows") || body.contains("lesson_rows")) {
+                throw std::invalid_argument("preflight requires the example, not caller-computed rows");
             }
+            // the reply's rows, and the whole lesson its attention reads (her served prompt and the reply): the
+            // measure prices attention at the lesson, never the window
             size_t rows;
+            size_t lesson;
             if (body.contains("messages")) {
-                rows = render_learn_example(body).reply.size();
+                const learn_request example = render_learn_example(body);
+                rows   = example.reply.size();
+                lesson = (size_t) example.n_prefix + rows;
             } else if (body.contains("learn")) {
+                if (!body.contains("prompt")) {
+                    throw std::invalid_argument("a completion learn example's preflight requires the prompt it is served after: its attention reads the whole lesson");
+                }
                 // Completion-attached corrections share the completion schema, including EOT.
                 rows = server_schema::eval_llama_cmpl_schema(ctx_server.vocab, params, meta->logit_bias_eog,
                     json{{"learn", body.at("learn")}}).learn->reply.size();
+                // the prompt as the completion serves it: the same tokenization /completion uses
+                lesson = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, body.at("prompt"), true, true, ctx_server.init_opt)[0].size() + rows;
             } else {
                 throw std::invalid_argument("preflight requires messages or a completion learn example");
             }
-            body["reply_rows"] = rows;
+            body["reply_rows"]  = rows;
+            body["lesson_rows"] = lesson;
             server_http_req measured = req;
             measured.body = body.dump();
             return grant_route(measured, "preflight");

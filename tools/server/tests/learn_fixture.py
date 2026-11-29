@@ -156,10 +156,11 @@ class Engine:
         workspace = self.register("-workspace-%d" % len(self.references), {"workspace": True}, self.workspace_rows)
         return {"optimizer_residency": self.optimizers[adapter["id"]], "workspace_residency": workspace}
 
-    def learn(self, adapter, reply, grant=None, lr=0.001):
-        """A completion's `learn` object, inside custody for this reply."""
+    def learn(self, adapter, reply, prompt, grant=None, lr=0.001):
+        """A completion's `learn` object, inside custody for this reply after `prompt`: its preflight prices the
+        whole lesson (the prompt it is served after and the reply), never the reply alone."""
         learn = {"reply": reply, "lora_id": adapter["id"], "grant": grant or self.grant, "lr": lr}
-        return dict(learn, **self.custody(adapter, {"learn": learn}))
+        return dict(learn, **self.custody(adapter, {"learn": learn, "prompt": prompt}))
 
     def experience(self, adapter, messages, grant=None, lr=0.001, **request):
         """A /learn body for a served conversation ending in the reply to learn."""
