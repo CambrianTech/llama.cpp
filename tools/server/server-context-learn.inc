@@ -57,6 +57,10 @@
         lopt.get_opt_pars_ud = &learn_lr;
         lopt.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
         lopt.adapter = params_base.lora_adapters[id].ptr;
+        // a lived reply walks exactly: past one ubatch the engine learns only through the exact tile walk
+        // (398bf318d: the plain split measured cosine 0.949 / 0.960 against the exact step on the 0.8B and 35B);
+        // within one ubatch there is one chunk, so the walk is the same step
+        lopt.walk_exact = true;
         const auto binding = learning_residencies.find(id);
         if (binding != learning_residencies.end()) {
             lopt.static_admission_data = lopt.workspace_admission_data = binding->second.get();
