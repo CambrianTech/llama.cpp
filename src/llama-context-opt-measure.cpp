@@ -6,6 +6,18 @@
 #include <algorithm>
 #include <limits>
 
+// A measured graph is built from a reserved ubatch, whose rows carry no sequence (ubatch_reserve leaves seq_id null).
+// The graph reads each row's sequence (its adapter set, its memory), so every row is sequence 0 with its logits asked
+// for, as the live step it prices (the M5, 2026-11-29: the serving graph beside a retained learning graph left them
+// null, and a stream naming her genes made the adapter grouping read seq_id[i][0] through null, SIGSEGV).
+static void one_sequence_with_outputs(llama_ubatch & ubatch, uint32_t rows) {
+    for (uint32_t i = 0; i < rows; ++i) {
+        ubatch.output[i] = 1;
+        ubatch.n_seq_id[i] = 1;
+        ubatch.seq_id[i] = &ubatch.seq_id_unq[0];
+    }
+}
+
 bool llama_context::opt_measure_memory(llama_opt_memory_callback callback, void * user_data, opt_measure_phase phases, ggml_backend_sched_t held, uint32_t reply_rows, uint32_t lesson_rows) {
     if (!callback || !opt_shadow || opt_reply || !memory) {
         opt_failure = "learning preflight requires a selected shadow and an idle learning boundary";
@@ -67,13 +79,8 @@ bool llama_context::opt_measure_memory(llama_opt_memory_callback callback, void 
         // unweighted kernel, so measuring that other graph underprices host memory.
         std::vector<float> label_weights(chunk, 1.0f);
         ubatch.label_weight = label_weights.data();
-        for (uint32_t i = 0; i < chunk; ++i) {
-            // opt_learn_step requests public logits at every labelled row. Reserving
-            // a batch leaves output flags zero; that omits the live public head.
-            ubatch.output[i] = 1;
-            ubatch.n_seq_id[i] = 1;
-            ubatch.seq_id[i] = &ubatch.seq_id_unq[0];
-        }
+        // opt_learn_step requests public logits at every labelled row; reserving a batch leaves output flags zero
+        one_sequence_with_outputs(ubatch, chunk);
         const auto params = graph_params(&res, ubatch, mctx.get(), graph_type());
         auto * graph = model.build_graph(params);
         bool ok = false;
@@ -108,7 +115,7 @@ bool llama_context::opt_measure_memory(llama_opt_memory_callback callback, void 
         llama_batch_allocr serving_batch(model.hparams.n_pos_per_embd());
         const auto serving_tokens = std::min(saved_cparams.n_ubatch, saved_cparams.n_ctx_seq);
         auto ubatch = serving_batch.ubatch_reserve(serving_tokens, 1);
-        for (uint32_t i = 0; i < serving_tokens; ++i) { ubatch.output[i] = 1; }
+        one_sequence_with_outputs(ubatch, serving_tokens);
         n_outputs = serving_tokens;
         const auto params = graph_params(&res, ubatch, mctx.get(), graph_type());
         auto * graph = model.build_graph(params);

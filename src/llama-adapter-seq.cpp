@@ -71,6 +71,8 @@ llama_adapter_seq_groups llama_adapter_seq_sets::group(const llama_ubatch & ubat
     int32_t output = 0;
     for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
         const bool outputs = ubatch.output == nullptr || ubatch.output[i];
+        // every row of a built graph carries its sequence (a reserved ubatch gets them before its graph is built)
+        GGML_ASSERT(ubatch.n_seq_id[i] > 0 && ubatch.seq_id[i] != nullptr && "a graph row with no sequence");
         const llama_adapter_set & set = wears(ubatch.seq_id[i][0], context_set);
         if (!set.adapters.empty()) { // the base: no delta, no group
             auto it = std::find_if(out.groups.begin(), out.groups.end(), [&](const llama_adapter_seq_group & group) { return group.set == set; });

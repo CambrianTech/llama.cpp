@@ -24,6 +24,7 @@
 #include "common.h"
 #include "llama.h"
 #include "gguf.h"
+#include "ggml-opt.h"
 #include "../src/llama-ext.h" // llama_get_memory_breakdown: the compute buffers each arm holds
 
 #include <algorithm>
@@ -153,6 +154,7 @@ struct arm_result {
     bool refused_freed  = false;
     bool others_decode  = false; // a parked sequence's freed gene refuses only her
     bool renamed_decodes = false;
+    bool measures_named  = false; // learning measured while a sequence names a set: its graphs are built from reserved ubatches
     size_t compute_bytes = 0; // the compute buffers the context holds after its steps
     int32_t reused[PHASES] = {}; // graphs reused in each phase after its first step
 };
@@ -298,6 +300,25 @@ static arm_result run_arm(const common_params & params, llama_model * model, con
     for (const auto & [type, held] : llama_get_memory_breakdown(ctx)) {
         r.compute_bytes += held.compute;
     }
+    if (kind == arm::batch) {
+        // learning measured while mind 0 names her set, as the trainer's seat does: the measure builds its serving graph
+        // from a reserved ubatch, whose rows must carry their sequence (the M5, 2026-11-29: they did not, and group()
+        // read seq_id[i][0] through null, SIGSEGV on the first measure)
+        seq_set(0, { { a, 1.0f } });
+        float scale = 1.0f;
+        GGML_ASSERT(llama_set_adapters_lora(ctx, &a, 1, &scale) == 0);
+        llama_opt_params lopt{};
+        lopt.param_filter = llama_opt_param_filter_all;
+        lopt.get_opt_pars = ggml_opt_get_default_optimizer_params;
+        lopt.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
+        lopt.adapter = a;
+        size_t rows = 0;
+        r.measures_named = llama_opt_measure_shadow_graph(ctx, lopt, 8, 8, [](const llama_adapter_lora *, const char *, const char *,
+                const char *, size_t, bool, void * data) { ++*static_cast<size_t *>(data); }, &rows) && rows > 0;
+        if (!r.measures_named) {
+            printf("seq-adapters:   the measure refused: %s\n", llama_opt_failure(ctx));
+        }
+    }
     llama_batch_ext_free(batch);
     llama_free(ctx);
     return r;
@@ -385,6 +406,8 @@ int main(int argc, char ** argv) {
         ok = ok && batch.refused_freed;
         printf("seq-adapters:   with a parked mind's gene freed, another mind %s, and she decodes once named again: %s\n", batch.others_decode ? "decodes" : "is REFUSED  <-- FAILED", batch.renamed_decodes ? "yes" : "NO  <-- FAILED");
         ok = ok && batch.others_decode && batch.renamed_decodes;
+        printf("seq-adapters:   learning measured while a sequence names a set: %s\n", batch.measures_named ? "measured" : "NOT MEASURED  <-- FAILED");
+        ok = ok && batch.measures_named;
         printf("seq-adapters:   compute buffers: batch %.2f MiB, upstream's batch with no adapter %.2f MiB, one mind at a time under the context's set %.2f MiB\n",
                batch.compute_bytes / 1048576.0, shape.compute_bytes / 1048576.0, ref.compute_bytes / 1048576.0);
     }
