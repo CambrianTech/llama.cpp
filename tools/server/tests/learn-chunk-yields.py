@@ -25,11 +25,11 @@ reply = engine.filling(prompt, "A room contains a card and a window. ")
 # The learn runs while a neighbour decodes, so it needs a share of a contended engine: calibrated
 # by two idle steps on this geometry (cold and warm entries), then a whole-engine grant.
 idle = {"prompt": prompt, "id_slot": 0, "n_predict": 8, "temperature": 0}
-cold = request("/completion", dict(idle, learn=engine.learn(shadow, reply)))["learn"]
-warm = request("/completion", dict(idle, learn=engine.learn(shadow, reply)))["learn"]
+cold = request("/completion", dict(idle, learn=engine.learn(shadow, reply, prompt)))["learn"]
+warm = request("/completion", dict(idle, learn=engine.learn(shadow, reply, prompt)))["learn"]
 whole = engine.shared_grant(max(cold, warm, key=lambda o: o["max_chunk_ms"]),
                             period_ms=engine.max_expiry_ms, share_ppm=1000000)
-learn_body = dict(idle, learn=engine.learn(shadow, reply, grant=whole))
+learn_body = dict(idle, learn=engine.learn(shadow, reply, prompt, grant=whole))
 frames, errors, result = [], [], []
 started, stop = threading.Event(), threading.Event()
 

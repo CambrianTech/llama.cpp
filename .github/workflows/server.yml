@@ -104,10 +104,12 @@ jobs:
           cmake -B build \
             -DGGML_SCHED_NO_REALLOC=ON \
             -DLLAMA_SERVER_TEST_FAULTS=ON
-          cmake --build build --config Release -j $(nproc) --target llama-server test-server-prefill test-server-page-io
+          cmake --build build --config Release -j $(nproc) --target llama-server test-server-prefill test-server-page-io test-learn-refuses-repacked
 
-      - name: Model-free server validators (prefill scheduling, page IO)
-        run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$" --output-on-failure --no-tests=error
+      - name: Server validators (prefill scheduling, page IO, learning refuses repacked weights)
+        env:
+          LEARN_EXPECT_EXTRA_BUFT: required # this arm64 CPU build repacks Q4_0: refused at 661604d4d (job 141340194955, 2026-11-29)
+        run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$|^test-learn-refuses-repacked$" --output-on-failure --no-tests=error
 
       - name: Dream adapter creation and snapshot parity
         timeout-minutes: 5
@@ -217,10 +219,12 @@ jobs:
             -DGGML_SCHED_NO_REALLOC=ON ^
             -DLLAMA_SERVER_TEST_FAULTS=ON
           set /A NINJA_JOBS=%NUMBER_OF_PROCESSORS%-1
-          cmake --build build --config Release -j %NINJA_JOBS% --target llama-server test-server-prefill test-server-page-io
+          cmake --build build --config Release -j %NINJA_JOBS% --target llama-server test-server-prefill test-server-page-io test-learn-refuses-repacked
 
-      - name: Model-free server validators (prefill scheduling, page IO)
-        run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$" --output-on-failure --no-tests=error
+      - name: Server validators (prefill scheduling, page IO, learning refuses repacked weights)
+        env:
+          LEARN_EXPECT_EXTRA_BUFT: absent # this clang x64 CPU build placed no weight in an extra type (job 141340194671, 2026-11-29)
+        run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$|^test-learn-refuses-repacked$" --output-on-failure --no-tests=error
 
       - name: Python setup
         id: setup_python

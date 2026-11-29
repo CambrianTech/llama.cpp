@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 
@@ -30,3 +31,13 @@ public:
         }
     }
 };
+
+// A slot waiting on its parent goes after every other slot of the pass, keeping the rotation's order
+// otherwise. The parent copies the shared prompt to its waiting children when its own fill reaches
+// them, and a child visited after that copy starts in the same batch. Rotated ahead of its parent it
+// was skipped first, so every child of a shared prompt lost one whole batch
+// (test_systemone_shared_prompt: 8 parent waits for 4 children, 2026-11-29).
+template <typename Slot, typename WaitsOnParent>
+void server_prefill_children_last(std::vector<Slot *> & order, WaitsOnParent waits_on_parent) {
+    std::stable_partition(order.begin(), order.end(), [&](const Slot * slot) { return !waits_on_parent(*slot); });
+}

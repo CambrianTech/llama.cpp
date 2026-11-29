@@ -3161,221 +3161,6 @@ private:
                 kept.pos_max, kept.n_tokens, (float) kept.size() / 1024 / 1024);
     }
 
-    // checkpoints are appended to the slot save file, after the llama state payload
-    // they cannot be recreated from the final state alone (a recurrent state cannot be rewound)
-    static constexpr uint32_t SLOT_CKPT_MAGIC   = 0x504b4353; // "SCKP"
-    static constexpr uint32_t SLOT_CKPT_VERSION = 1;
-
-    static bool ckpt_read(std::ifstream & ifs, void * dst, size_t size, size_t & n_read) {
-        if (!ifs.read((char *) dst, size)) {
-            return false;
-        }
-        n_read += size;
-        return true;
-    }
-
-    template <typename Buf>
-    static bool ckpt_read_buf(std::ifstream & ifs, Buf & buf, size_t n_avail, size_t & n_read) {
-        uint64_t n = 0;
-        // check the size against the bytes left in the file before allocating, the size field may be corrupted
-        if (!ckpt_read(ifs, &n, sizeof(n), n_read) || n > n_avail - n_read) {
-            return false;
-        }
-        buf.resize(n);
-        return n == 0 || ckpt_read(ifs, buf.data(), n, n_read);
-    }
-
-    static void ckpt_write(std::ofstream & ofs, const void * src, size_t size, size_t & n_written) {
-        ofs.write((const char *) src, size);
-        n_written += size;
-    }
-
-    template <typename Buf>
-    static void ckpt_write_buf(std::ofstream & ofs, const Buf & buf, size_t & n_written) {
-        const uint64_t n = buf.size();
-        ckpt_write(ofs, &n, sizeof(n), n_written);
-        if (n > 0) {
-            ckpt_write(ofs, buf.data(), n, n_written);
-        }
-    }
-
-    // returns false if the appendix could not be written completely
-    bool save_slot_checkpoints(const std::string & filepath, const server_slot & slot, size_t & n_written) const {
-        n_written = 0;
-        if (slot.prompt.checkpoints.empty()) {
-            return true;
-        }
-        std::ofstream ofs(filepath, std::ios::binary | std::ios::app);
-        if (!ofs) {
-            SLT_WRN(slot, "failed to append context checkpoints to '%s'\n", filepath.c_str());
-            return false;
-        }
-        const uint32_t magic   = SLOT_CKPT_MAGIC;
-        const uint32_t version = SLOT_CKPT_VERSION;
-        const uint32_t count   = (uint32_t) slot.prompt.checkpoints.size();
-        ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
-        ckpt_write(ofs, &version, sizeof(version), n_written);
-        ckpt_write(ofs, &count,   sizeof(count),   n_written);
-        for (const auto & ckpt : slot.prompt.checkpoints) {
-            const auto & cur = *ckpt;
-            ckpt_write(ofs, &cur.n_tokens, sizeof(cur.n_tokens), n_written);
-            ckpt_write(ofs, &cur.pos_min,  sizeof(cur.pos_min),  n_written);
-            ckpt_write(ofs, &cur.pos_max,  sizeof(cur.pos_max),  n_written);
-            ckpt_write_buf(ofs, cur.data_tgt,  n_written);
-            ckpt_write_buf(ofs, cur.data_dft,  n_written);
-            ckpt_write_buf(ofs, cur.data_spec, n_written);
-        }
-        ofs.flush();
-        if (!ofs) {
-            SLT_WRN(slot, "failed to append context checkpoints to '%s' - the appendix is incomplete\n", filepath.c_str());
-            return false;
-        }
-        SLT_INF(slot, "appended %u context checkpoint(s) (%.3f MiB) to '%s'\n",
-                count, (float) n_written / 1024 / 1024, filepath.c_str());
-        return true;
-    }
-
-    // returns the number of bytes consumed, 0 if there is no usable appendix
-    size_t load_slot_checkpoints(const std::string & filepath, size_t offset, server_slot & slot) const {
-        std::ifstream ifs(filepath, std::ios::binary | std::ios::ate);
-        const size_t file_size = ifs ? (size_t) ifs.tellg() : 0;
-        if (!ifs || file_size < offset || !ifs.seekg(offset)) {
-            return 0;
-        }
-        const size_t n_avail = file_size - offset; // bytes after the llama state payload
-        size_t n_read = 0;
-        uint32_t magic   = 0;
-        uint32_t version = 0;
-        uint32_t count   = 0;
-        if (!ckpt_read(ifs, &magic, sizeof(magic), n_read) || magic != SLOT_CKPT_MAGIC) {
-            return 0;
-        }
-        if (!ckpt_read(ifs, &version, sizeof(version), n_read) || version != SLOT_CKPT_VERSION ||
-            !ckpt_read(ifs, &count,   sizeof(count),   n_read)) {
-            SLT_WRN(slot, "invalid context checkpoint appendix in '%s' - ignored\n", filepath.c_str());
-            return 0;
-        }
-        std::list<std::shared_ptr<common_prompt_checkpoint>> checkpoints;
-        for (uint32_t i = 0; i < count; ++i) {
-            auto ckpt = std::make_shared<common_prompt_checkpoint>();
-            auto & cur = *ckpt;
-            cur.id_task = -1; // not created by a task - marks a checkpoint restored from a slot file
-            if (!ckpt_read(ifs, &cur.n_tokens, sizeof(cur.n_tokens), n_read) ||
-                !ckpt_read(ifs, &cur.pos_min,  sizeof(cur.pos_min),  n_read) ||
-                !ckpt_read(ifs, &cur.pos_max,  sizeof(cur.pos_max),  n_read) ||
-                !ckpt_read_buf(ifs, cur.data_tgt,  n_avail, n_read) ||
-                !ckpt_read_buf(ifs, cur.data_dft,  n_avail, n_read) ||
-                !ckpt_read_buf(ifs, cur.data_spec, n_avail, n_read)) {
-                SLT_WRN(slot, "truncated context checkpoint appendix in '%s' - ignored\n", filepath.c_str());
-                return 0;
-            }
-            // a saved checkpoint always holds a target state - an empty blob would roll back without restoring anything
-            if (cur.data_tgt.empty()) {
-                SLT_WRN(slot, "invalid context checkpoint appendix in '%s' - ignored\n", filepath.c_str());
-                return 0;
-            }
-            checkpoints.push_back(std::move(ckpt));
-            if (checkpoints.size() > (size_t) params_base.n_ctx_checkpoints) {
-                checkpoints.pop_front();
-            }
-        }
-        // the slot file does not check the draft context - test-load one draft checkpoint, drop the draft data if it does not fit
-        if (ctx_dft != nullptr && !checkpoints.empty() && !checkpoints.back()->data_dft.empty()) {
-            const bool ok = checkpoints.back()->load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-            llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
-            if (!ok) {
-                SLT_WRN(slot, "draft context checkpoint data in '%s' does not match the draft context - dropped\n", filepath.c_str());
-                for (auto & cur : checkpoints) {
-                    cur->clear_dft();
-                }
-            }
-        }
-        slot.prompt.checkpoints.assign(checkpoints.begin(), checkpoints.end());
-        SLT_INF(slot, "restored %zu context checkpoint(s) from '%s'\n", slot.prompt.checkpoints.size(), filepath.c_str());
-        return n_read;
-    }
-
-    // the live draft state follows the checkpoints: the full draft context and the speculative state
-    // the llama state payload holds the target context only
-    static constexpr uint32_t SLOT_DRAFT_MAGIC   = 0x54464453; // "SDFT"
-    static constexpr uint32_t SLOT_DRAFT_VERSION = 1;
-
-    // returns false if the draft state could not be written completely
-    bool save_slot_draft(const std::string & filepath, const server_slot & slot, size_t & n_written) const {
-        n_written = 0;
-        std::vector<uint8_t> data_dft;
-        std::vector<uint8_t> data_spec;
-        if (ctx_dft != nullptr) {
-            data_dft.resize(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE));
-            llama_state_seq_get_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE);
-        }
-        common_speculative_get_state(spec.get(), slot.id, data_spec);
-        if (data_dft.empty() && data_spec.empty()) {
-            return true;
-        }
-        std::ofstream ofs(filepath, std::ios::binary | std::ios::app);
-        if (!ofs) {
-            SLT_WRN(slot, "failed to append the draft state to '%s'\n", filepath.c_str());
-            return false;
-        }
-        const uint32_t magic   = SLOT_DRAFT_MAGIC;
-        const uint32_t version = SLOT_DRAFT_VERSION;
-        ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
-        ckpt_write(ofs, &version, sizeof(version), n_written);
-        ckpt_write_buf(ofs, data_dft,  n_written);
-        ckpt_write_buf(ofs, data_spec, n_written);
-        ofs.flush();
-        if (!ofs) {
-            SLT_WRN(slot, "failed to append the draft state to '%s' - the draft state is incomplete\n", filepath.c_str());
-            return false;
-        }
-        SLT_INF(slot, "appended the draft state (%.3f MiB) to '%s'\n", (float) n_written / 1024 / 1024, filepath.c_str());
-        return true;
-    }
-
-    // returns the number of bytes consumed, 0 if there is no usable draft state
-    // the draft starts empty unless the file holds a draft state that fits the draft context
-    size_t load_slot_draft(const std::string & filepath, size_t offset, server_slot & slot) const {
-        if (ctx_dft != nullptr) {
-            llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
-        }
-        std::ifstream ifs(filepath, std::ios::binary | std::ios::ate);
-        const size_t file_size = ifs ? (size_t) ifs.tellg() : 0;
-        if (!ifs || file_size < offset || !ifs.seekg(offset)) {
-            return 0;
-        }
-        const size_t n_avail = file_size - offset;
-        size_t n_read = 0;
-        uint32_t magic   = 0;
-        uint32_t version = 0;
-        if (!ckpt_read(ifs, &magic, sizeof(magic), n_read) || magic != SLOT_DRAFT_MAGIC) {
-            return 0;
-        }
-        std::vector<uint8_t> data_dft;
-        std::vector<uint8_t> data_spec;
-        if (!ckpt_read(ifs, &version, sizeof(version), n_read) || version != SLOT_DRAFT_VERSION ||
-            !ckpt_read_buf(ifs, data_dft,  n_avail, n_read) ||
-            !ckpt_read_buf(ifs, data_spec, n_avail, n_read)) {
-            SLT_WRN(slot, "invalid draft state in '%s' - ignored\n", filepath.c_str());
-            return 0;
-        }
-        if (!data_dft.empty()) {
-            if (ctx_dft == nullptr ||
-                llama_state_seq_set_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE) != data_dft.size()) {
-                if (ctx_dft != nullptr) {
-                    llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
-                }
-                SLT_WRN(slot, "draft state in '%s' does not match the draft context - dropped\n", filepath.c_str());
-                return n_read;
-            }
-        }
-        if (!data_spec.empty()) {
-            common_speculative_set_state(spec.get(), slot.id, data_spec);
-        }
-        SLT_INF(slot, "restored the draft state (%.3f MiB) from '%s'\n", (float) n_read / 1024 / 1024, filepath.c_str());
-        return n_read;
-    }
-
     // returns false to decline the task, it is offered again after the decode is done
     bool process_single_task(server_task && task, bool is_yielding) {
         // while yielding, an encode / decode is running and only reading the server state is safe
@@ -4412,11 +4197,7 @@ private:
         const int64_t t_batch_us = ggml_time_us();
         server_slot * holder = nullptr;
         // the slot a candidate must batch with: the batch's own slot once one added tokens, else the holder
-        const auto batches_with = [&](server_slot & slot) {
-            const server_slot * reference = slot_batched ? slot_batched
-                : (holder && holder->is_processing() ? holder : nullptr);
-            return reference == nullptr || reference->can_batch_with(slot);
-        };
+        const auto batches_with = [&](server_slot & slot) { return server_batches_with<server_slot>(slot_batched, holder, slot); };
         {
             std::vector<server_batch_claim> claims;
             claims.reserve(slots.size());
@@ -4582,6 +4363,7 @@ private:
             for (const size_t index : prefill_order.order(slots.size(), params_base.kv_unified)) {
                 prompt_slots.push_back(&slots[index]);
             }
+            server_prefill_children_last(prompt_slots, [](const server_slot & slot) { return slot.state == SLOT_STATE_WAIT_OTHER; });
             // n_written: the slot's prompt tokens whose memory is written, set once the fill
             // starts adding tokens that are only in the batch (not decoded yet)
             const auto fill_prompt = [&](server_slot & slot, int32_t & n_written) {
@@ -7836,20 +7618,31 @@ void server_routes::init_routes() {
         auto res = create_response();
         try {
             json body = json::parse(req.body);
-            if (!body.is_object() || body.contains("reply_rows")) {
-                throw std::invalid_argument("preflight requires the example, not caller-computed reply_rows");
+            if (!body.is_object() || body.contains("reply_rows") || body.contains("lesson_rows")) {
+                throw std::invalid_argument("preflight requires the example, not caller-computed rows");
             }
+            // the reply's rows, and the whole lesson its attention reads (her served prompt and the reply): the
+            // measure prices attention at the lesson, never the window
             size_t rows;
+            size_t lesson;
             if (body.contains("messages")) {
-                rows = render_learn_example(body).reply.size();
+                const learn_request example = render_learn_example(body);
+                rows   = example.reply.size();
+                lesson = (size_t) example.n_prefix + rows;
             } else if (body.contains("learn")) {
+                if (!body.contains("prompt")) {
+                    throw std::invalid_argument("a completion learn example's preflight requires the prompt it is served after: its attention reads the whole lesson");
+                }
                 // Completion-attached corrections share the completion schema, including EOT.
                 rows = server_schema::eval_llama_cmpl_schema(ctx_server.vocab, params, meta->logit_bias_eog,
                     json{{"learn", body.at("learn")}}).learn->reply.size();
+                // the prompt as the completion serves it: the same tokenization /completion uses
+                lesson = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, body.at("prompt"), true, true, ctx_server.init_opt)[0].size() + rows;
             } else {
                 throw std::invalid_argument("preflight requires messages or a completion learn example");
             }
-            body["reply_rows"] = rows;
+            body["reply_rows"]  = rows;
+            body["lesson_rows"] = lesson;
             server_http_req measured = req;
             measured.body = body.dump();
             return grant_route(measured, "preflight");

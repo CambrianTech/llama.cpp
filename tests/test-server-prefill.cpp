@@ -68,5 +68,17 @@ int main() {
     require(order.order(3, false).front() == 2, "separate KV keeps cyclic service");
     require(order.order(0, true).empty(), "empty shared KV pool");
     require(order.order(1, true) == std::vector<size_t>{0}, "shared KV pool resize");
+
+    // what this catches (test_systemone_shared_prompt, 2026-11-29): rotated ahead of their parent, the
+    // children of a shared prompt were skipped before the parent copied it to them, so each lost a batch.
+    struct waiting_slot { int id; bool waits_on_parent; };
+    waiting_slot child_a{1, true};
+    waiting_slot child_b{2, true};
+    waiting_slot parent{0, false};
+    waiting_slot other{3, false};
+    std::vector<waiting_slot *> pass = {&child_a, &child_b, &parent, &other};
+    server_prefill_children_last(pass, [](const waiting_slot & slot) { return slot.waits_on_parent; });
+    require(pass[0] == &parent && pass[1] == &other, "every slot not waiting on a parent comes first, in rotation order");
+    require(pass[2] == &child_a && pass[3] == &child_b, "children follow, in rotation order");
     return 0;
 }

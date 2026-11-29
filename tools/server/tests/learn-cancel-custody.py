@@ -21,7 +21,7 @@ shadow = engine.fresh()
 prompt = "Remember these observed facts:"
 target = urllib.parse.urlsplit(engine.url)
 body = json.dumps({"prompt": prompt, "id_slot": 0, "n_predict": 8, "temperature": 0,
-                   "learn": engine.learn(shadow, engine.filling(prompt, "A room contains a card and a window. "))}).encode()
+                   "learn": engine.learn(shadow, engine.filling(prompt, "A room contains a card and a window. "), prompt)}).encode()
 conn = socket.create_connection((target.hostname, target.port), timeout=120)
 try:
     conn.sendall(("POST /completion HTTP/1.1\r\nHost: " + target.netloc

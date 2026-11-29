@@ -47,5 +47,24 @@ int main() {
 
     // A tie goes to the lowest index, so the order is total and repeatable.
     require(server_adapter_turn({{true, 7}, {true, 7}}) == std::optional<size_t>(0), "a tie goes to the lowest index");
+
+    // what this catches (test_systemone[clef], every Server run since 2026-11-27): a decision slot
+    // batches with no other slot, and as the holder it was asked about itself and refused, so its
+    // prompt never entered a batch and update_slots spun on an empty batch forever.
+    struct slot_model {
+        bool decision;
+        bool processing;
+        bool is_processing() const { return processing; }
+        bool can_batch_with(slot_model & other) const { return !decision && !other.decision; }
+    };
+    slot_model decision{true, true};
+    slot_model plain{false, true};
+    slot_model other_plain{false, true};
+    require(server_batches_with<slot_model>(nullptr, &decision, decision), "a holding decision batches its own prompt");
+    require(!server_batches_with<slot_model>(nullptr, &decision, plain), "a holding decision admits no other slot");
+    require(!server_batches_with<slot_model>(&decision, nullptr, plain), "a batched decision admits no other slot");
+    require(server_batches_with<slot_model>(nullptr, &plain, other_plain), "slots of one set batch together");
+    slot_model idle_holder{true, false};
+    require(server_batches_with<slot_model>(nullptr, &idle_holder, plain), "a holder that left processing decides nothing");
     return 0;
 }

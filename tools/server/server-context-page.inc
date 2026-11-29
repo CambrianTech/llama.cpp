@@ -470,14 +470,19 @@
         };
         uint32_t magic = 0, version = 0, n_ckpt = 0;
         get(&magic, sizeof(magic)); get(&version, sizeof(version)); get(&n_ckpt, sizeof(n_ckpt));
-        bool ok = in.ok && magic == 0x434B5054u && version == 1 && n_ckpt <= 4096;
+        // Every count and size is bounded by the bytes the sidecar still holds, never a constant: a damaged
+        // field is refused before anything is allocated for it (upstream's appendix guard, on our sidecar).
+        constexpr uint64_t entry_header = sizeof(int64_t) + 2 * sizeof(int32_t) + 3 * sizeof(uint64_t);
+        bool ok = in.ok && magic == 0x434B5054u && version == 1 && n_ckpt <= in.remaining() / entry_header;
         for (uint32_t i = 0; ok && i < n_ckpt; ++i) {
             int64_t n_tokens = 0; int32_t pos_min = 0, pos_max = 0;
             uint64_t sz_tgt = 0, sz_dft = 0, sz_spec = 0;
             get(&n_tokens, sizeof(n_tokens)); get(&pos_min, sizeof(pos_min)); get(&pos_max, sizeof(pos_max));
             get(&sz_tgt, sizeof(sz_tgt)); get(&sz_dft, sizeof(sz_dft)); get(&sz_spec, sizeof(sz_spec));
-            // a checkpoint is at most one sequence state; refuse absurd sizes
-            ok = in.ok && sz_tgt < (1ull << 36) && sz_dft < (1ull << 36) && sz_spec < (1ull << 30);
+            // a valid save never writes an empty target state; each blob fits in what is left, checked one by
+            // one so the sum cannot overflow
+            ok = in.ok && sz_tgt > 0 && sz_tgt <= in.remaining() && sz_dft <= in.remaining() - sz_tgt
+                 && sz_spec <= in.remaining() - sz_tgt - sz_dft;
             if (!ok) {
                 break;
             }
