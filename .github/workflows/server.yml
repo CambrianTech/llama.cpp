@@ -107,6 +107,8 @@ jobs:
           cmake --build build --config Release -j $(nproc) --target llama-server test-server-prefill test-server-page-io test-learn-refuses-repacked
 
       - name: Server validators (prefill scheduling, page IO, learning refuses repacked weights)
+        env:
+          LEARN_EXPECT_EXTRA_BUFT: required # this arm64 CPU build repacks Q4_0: refused at 661604d4d (job 141340194955, 2026-11-29)
         run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$|^test-learn-refuses-repacked$" --output-on-failure --no-tests=error
 
       - name: Dream adapter creation and snapshot parity
@@ -220,6 +222,8 @@ jobs:
           cmake --build build --config Release -j %NINJA_JOBS% --target llama-server test-server-prefill test-server-page-io test-learn-refuses-repacked
 
       - name: Server validators (prefill scheduling, page IO, learning refuses repacked weights)
+        env:
+          LEARN_EXPECT_EXTRA_BUFT: absent # this clang x64 CPU build placed no weight in an extra type (job 141340194671, 2026-11-29)
         run: ctest --test-dir build -C Release -R "^test-server-(prefill|page-io)$|^test-learn-refuses-repacked$" --output-on-failure --no-tests=error
 
       - name: Python setup

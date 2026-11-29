@@ -5,11 +5,12 @@
 // its trainer reached llama_opt_measure_shadow_graph, the entry the core calls directly with no
 // server check before it. The engine must refuse by name at every entry, and only then.
 //
-//   test-learn-refuses-repacked -m stories15M-q4_0.gguf
+//   LEARN_EXPECT_EXTRA_BUFT=required test-learn-refuses-repacked -m stories15M-q4_0.gguf
 //
-// The designated reproducer: a Q4_0 model at -ngl 0, which the CPU repacks by default. The default
-// load MUST place a weight in an extra buffer type (else this test proves nothing and fails), and
-// every learn entry must refuse naming that type; the --no-repack load MUST measure successfully.
+// The reproducer: a Q4_0 model at -ngl 0. Where the runner declares its CPU build repacks it
+// (required), the default load MUST place a weight in an extra buffer type and every learn entry must
+// refuse naming that type. Where it declares it does not (absent), the default load must hold none and
+// measure positive bytes. The --no-repack load MUST measure successfully everywhere.
 
 #include "arg.h"
 #include "common.h"
@@ -17,6 +18,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -34,7 +36,7 @@ static bool names(const char * why, const char * buft) {
 }
 
 // one load at -ngl 0; `repack` selects the default extra buffer types or --no-repack
-static bool check(common_params params, bool repack) {
+static bool check(common_params params, bool repack, bool expect_extra) {
     const char * load = repack ? "default" : "--no-repack";
     params.no_extra_bufts = !repack;
     params.n_gpu_layers   = 0; // weights stay on the CPU, where the extra buffer types apply
@@ -46,12 +48,14 @@ static bool check(common_params params, bool repack) {
     }
     const char * buft = llama_model_weights_extra_buft(model);
     bool ok = true;
-    if (repack && buft == nullptr) {
+    // this load must refuse only where the runner declared it repacks (LEARN_EXPECT_EXTRA_BUFT)
+    const bool refuse_expected = repack && expect_extra;
+    if (refuse_expected && buft == nullptr) {
         fprintf(stderr, "FAIL default: no weight landed in a CPU extra buffer type, so the refusal is never exercised\n");
         ok = false;
     }
-    if (!repack && buft != nullptr) {
-        fprintf(stderr, "FAIL --no-repack: a weight still sits in %s\n", buft);
+    if (!refuse_expected && buft != nullptr) {
+        fprintf(stderr, "FAIL %s: a weight sits in %s where the standard layout was declared\n", load, buft);
         ok = false;
     }
 
@@ -79,17 +83,17 @@ static bool check(common_params params, bool repack) {
     size_t bytes = 0;
     const bool measured = ok && llama_opt_measure_shadow_graph(ctx, lopt, 16, 64, count_bytes, &bytes);
     const std::string measure_why = ctx && llama_opt_failure(ctx) ? llama_opt_failure(ctx) : "";
-    if (ok && repack && (measured || !names(measure_why.c_str(), buft))) {
+    if (ok && refuse_expected && (measured || !names(measure_why.c_str(), buft))) {
         fprintf(stderr, "FAIL default: the measure was not refused naming %s (failure: %s)\n", buft, measure_why.c_str());
         ok = false;
     }
-    if (ok && !repack && (!measured || bytes == 0)) {
-        fprintf(stderr, "FAIL --no-repack: the measure did not succeed (failure: %s, %zu bytes)\n", measure_why.c_str(), bytes);
+    if (ok && !refuse_expected && (!measured || bytes == 0)) {
+        fprintf(stderr, "FAIL %s: the standard-layout measure did not succeed (failure: %s, %zu bytes)\n", load, measure_why.c_str(), bytes);
         ok = false;
     }
     // the optimizer's own entry refuses alike
     std::string init_why;
-    if (ok && repack) {
+    if (ok && refuse_expected) {
         const bool inited = llama_opt_init(ctx, model, lopt);
         init_why = llama_opt_failure(ctx) ? llama_opt_failure(ctx) : "";
         if (inited || !names(init_why.c_str(), buft)) {
@@ -107,13 +111,22 @@ static bool check(common_params params, bool repack) {
 }
 
 int main(int argc, char ** argv) {
+    // what the runner's CPU build does with the reproducer, declared by whoever provisions the runner and
+    // never read from the predicate under test: "required" (its default load repacks, so every entry must
+    // refuse) or "absent" (it does not, so its default load is a standard-layout control that must measure)
+    const char * expect = getenv("LEARN_EXPECT_EXTRA_BUFT");
+    const bool required = expect != nullptr && strcmp(expect, "required") == 0;
+    if (!required && (expect == nullptr || strcmp(expect, "absent") != 0)) {
+        fprintf(stderr, "FAIL: set LEARN_EXPECT_EXTRA_BUFT=required or =absent for this runner's CPU build\n");
+        return 1;
+    }
     common_params params;
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_COMMON)) {
         return 1;
     }
     llama_backend_init();
-    bool ok = check(params, true);
-    ok = check(params, false) && ok;
+    bool ok = check(params, true, required);
+    ok = check(params, false, false) && ok;
     llama_backend_free();
     fprintf(stderr, "%s\n", ok ? "OK" : "FAILED");
     return ok ? 0 : 1;

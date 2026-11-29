@@ -88,7 +88,7 @@ llama_build_and_test(test-moe-gather.cpp)
 llama_build_and_test(test-dup-quantized.cpp)
 llama_build_and_test(test-state-restore-streams.cpp LABEL "model" ARGS -m "${MODEL_DEST}")
 # every learn entry refuses by name on weights in a repacked CPU buffer, never asserts in the backward (IntelMac, 2026-11-29)
-llama_build_and_test(test-learn-refuses-repacked.cpp LABEL "model" ARGS -m "${MODEL_DEST}")
+llama_build_and_test(test-learn-refuses-repacked.cpp LABEL "model" ARGS -m "${MODEL_DEST}") # needs LEARN_EXPECT_EXTRA_BUFT (server.yml)
 set_tests_properties(test-learn-refuses-repacked PROPERTIES FIXTURES_REQUIRED test-download-model)
 set_tests_properties(test-state-restore-streams PROPERTIES FIXTURES_REQUIRED test-download-model)
 
