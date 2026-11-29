@@ -477,6 +477,10 @@ def test_completion_unified(n_ctx, n_slots, n_predict_vals, expected_success):
 # was posted 15 and 25 ms late (d = 41 at the overflow, 32 + 73 + 73 + 77 = 255 cells). Here the late request is sent
 # only after /slots shows every early request at least 40 tokens in, so the overflow is certain on any machine. Its
 # /slots polling also exercises the reads a decode answers beside it (yield_decoding).
+# The three early prompts are ONE request, so they launch in one batch and decode in step: posted as three requests,
+# the third launched 10 ms behind on Windows (#174, job 141401953073: 52, 52 and 28 tokens), the leaders finished their
+# 90 tokens and freed 184 cells before the context filled, and the late request fit. In step, the three alone fill the
+# 256 cells at 83 tokens, before any finishes, and a late request sent at 40 or more is still short of its 40 then.
 def test_completion_unified_late_arrival_overflows():
     global server
     from concurrent.futures import ThreadPoolExecutor
@@ -485,19 +489,19 @@ def test_completion_unified_late_arrival_overflows():
     server.n_ctx = 256
     server.server_slots = True
     server.start()
-    request = lambda n_predict: server.make_request("POST", "/completion", {"prompt": "A", "n_predict": n_predict})
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        early = [pool.submit(request, 90) for _ in range(3)]
+    request = lambda prompt, n_predict: server.make_request("POST", "/completion", {"prompt": prompt, "n_predict": n_predict})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        early = pool.submit(request, ["A", "A", "A"], 90)
         while True:
             busy = [s for s in server.make_request("GET", "/slots").body if s["is_processing"]]
             if len(busy) == 3 and min(s["next_token"][0]["n_decoded"] for s in busy) >= 40:
                 break
-            assert not any(f.done() for f in early), "an early request ended before the late one was sent"
-        late = request(40)
-        early_results = [f.result() for f in early]
+            assert not early.done(), "the early requests ended before the late one was sent"
+        late = request("A", 40)
+        early_result = early.result()
     assert late.status_code == 500, "the late request cannot fit beside three requests 40+ tokens ahead"
     assert "Context size has been exceeded" in str(late.body)
-    assert all(res.status_code == 500 for res in early_results), "an exceeded context ends every request in the batch"
+    assert early_result.status_code == 500, "an exceeded context ends every request in the batch"
 
 
 @pytest.mark.parametrize(

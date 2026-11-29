@@ -4363,6 +4363,7 @@ private:
             for (const size_t index : prefill_order.order(slots.size(), params_base.kv_unified)) {
                 prompt_slots.push_back(&slots[index]);
             }
+            server_prefill_children_last(prompt_slots, [](const server_slot & slot) { return slot.state == SLOT_STATE_WAIT_OTHER; });
             // n_written: the slot's prompt tokens whose memory is written, set once the fill
             // starts adding tokens that are only in the batch (not decoded yet)
             const auto fill_prompt = [&](server_slot & slot, int32_t & n_written) {
