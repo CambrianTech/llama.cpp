@@ -54,6 +54,21 @@ learned = ok("/completion", {"prompt": "The capital of Kansas is", "id_slot": 0,
              "n_predict": 1, "temperature": 0,
              "learn": engine.learn(fresh, "Topeka is the capital of Kansas.", "The capital of Kansas is")})
 assert learned["learn"]["success"], learned
+# What this catches (Codex on 2f4bf0e52): a learn is one lesson under one custody. Two prompts of different
+# lengths are each priced alone, and together are refused by name at the preflight and at the completion,
+# never learned once per prompt (the snapshot below still counts two steps).
+pair = ["The capital of Kansas is", "Kansas, a state in the middle of the country, has as its capital"]
+for one in pair:
+    priced = ok("/learn/preflight", {"engine": engine.engine, "lora_id": fresh["id"],
+                                     "learn": {"reply": "Topeka is the capital of Kansas."}, "prompt": one})
+    assert priced["refusal"] == "none", (one, priced)
+status, refused = post("/learn/preflight", {"engine": engine.engine, "lora_id": fresh["id"],
+                                            "learn": {"reply": "Topeka is the capital of Kansas."}, "prompt": pair})
+assert status == 400 and "exactly one prompt" in json.dumps(refused), (status, refused)
+status, refused = post("/completion", {"prompt": pair, "n_predict": 1, "temperature": 0,
+                                       "learn": {"reply": "Topeka is the capital of Kansas.", "lora_id": fresh["id"],
+                                                 "grant": engine.grant, "lr": 0.001}})
+assert status == 400 and "exactly one prompt" in json.dumps(refused), (status, refused)
 # The long reply spans as many resumable chunks as this engine's window holds.
 long_prompt = "The capital of Kansas is"
 long_reply = engine.filling(long_prompt, "A room contains a card and a window. ")

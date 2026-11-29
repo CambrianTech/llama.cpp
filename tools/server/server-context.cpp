@@ -5902,6 +5902,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         std::vector<server_tokens> inputs = serving_prompt_tokens(ctx_server.vocab, ctx_server.mctx, prompt, files,
                                                                   res_type != TASK_RESPONSE_TYPE_NONE, ctx_server.init_opt);
 
+        // A learn is one lesson under one custody, priced by its preflight for one prompt: several prompts would
+        // each carry it, so the request is refused by name, never learned once per prompt (Continuum fork).
+        if (data.contains("learn") && inputs.size() != 1) {
+            throw std::invalid_argument("a completion that carries a learn serves exactly one prompt: its learn is one lesson under one custody");
+        }
+
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
         for (size_t i = 0; i < inputs.size(); i++) {
@@ -7635,8 +7641,14 @@ void server_routes::init_routes() {
                 // Completion-attached corrections share the completion schema, including EOT.
                 rows = server_schema::eval_llama_cmpl_schema(ctx_server.vocab, params, meta->logit_bias_eog,
                     json{{"learn", body.at("learn")}}).learn->reply.size();
-                // the prompt as the completion serves it: the same tokenization /completion uses
-                lesson = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, body.at("prompt"), true, true, ctx_server.init_opt)[0].size() + rows;
+                // the prompt as /completion serves it, through the one owner of serving tokens (media included); a
+                // learn names one lesson, so a prompt that serves as several is refused, as /completion refuses it
+                const std::vector<server_tokens> served = serving_prompt_tokens(ctx_server.vocab, ctx_server.mctx,
+                    body.at("prompt"), {}, false, ctx_server.init_opt);
+                if (served.size() != 1) {
+                    throw std::invalid_argument("a completion learn example's prompt serves exactly one prompt: its learn is one lesson under one custody");
+                }
+                lesson = served[0].size() + rows;
             } else {
                 throw std::invalid_argument("preflight requires messages or a completion learn example");
             }
