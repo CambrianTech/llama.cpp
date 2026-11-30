@@ -1157,6 +1157,114 @@ static void lesson_block_decode(const common_params & params, llama_model * mode
 }
 #endif
 
+// WALK_COST_OPS: each node's own time by op and the size of what it read, summed over the measured labelled steps (the
+// eval callback computes node by node, so absolute times include its syncs; the shares say where a step's time goes)
+struct op_times {
+    std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    std::map<std::string, std::pair<double, int64_t>> by_op; // ms, elements of its largest source
+    bool on = false;
+};
+
+static bool time_ops(ggml_tensor * t, bool ask, void * ud) {
+    auto * times = static_cast<op_times *>(ud);
+    if (ask) {
+        return times->on;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    int64_t widest = 0;
+    for (int i = 0; i < GGML_MAX_SRC && t->src[i] != nullptr; ++i) {
+        widest = std::max(widest, ggml_nelements(t->src[i]));
+    }
+    auto & [ms, elements] = times->by_op[ggml_op_desc(t)];
+    ms += std::chrono::duration<double, std::milli>(now - times->last).count();
+    elements = std::max(elements, widest);
+    times->last = now;
+    return true;
+}
+
+// What one labelled row adds to a one-row step at a long context (the M5, 13:06Z: ~700 ms over 4.3 ms on the 35B at
+// 165k), with the shadow on every block and on the top `top` only: a measurement, printed, never a gate.
+static void lesson_row_cost(const common_params & params, llama_model * model, const std::vector<llama_token> & tokens,
+                            int32_t context, int32_t top) {
+    const std::string init = "test-walk-exact.cost." + std::to_string(top) + ".gguf";
+    GGML_ASSERT(common_lora_write_fresh(model, init, 8, 16, { "attn_q", "attn_v" }, 42, top));
+    auto cp = common_context_params_to_llama(params);
+    cp.n_ctx = context + 64;
+    cp.n_batch = cp.n_ubatch = 512;
+    cp.kv_unified = true;
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cp.type_k = cp.type_v = getenv("WALK_COST_F16") ? GGML_TYPE_F16 : GGML_TYPE_Q8_0; // which cache: a dequantized whole cache would show here
+    op_times times;
+    if (getenv("WALK_COST_OPS")) {
+        cp.cb_eval = time_ops;
+        cp.cb_eval_user_data = &times;
+    }
+    llama_context * ctx = llama_init_from_model(model, cp);
+    llama_adapter_lora * adapter = llama_adapter_lora_init(model, init.c_str());
+    float scale = 1.0f;
+    GGML_ASSERT(ctx && adapter && llama_set_adapters_lora(ctx, &adapter, 1, &scale) == 0);
+    llama_opt_params op{};
+    op.param_filter = llama_opt_param_filter_all;
+    op.get_opt_pars = sgd_pars;
+    op.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_SGD;
+    op.adapter = adapter;
+    GGML_ASSERT(llama_opt_init(ctx, model, op));
+    llama_batch batch = llama_opt_batch_init(512);
+    for (int32_t c0 = 0; c0 < context; c0 += 512) {
+        walk_batch_clear(batch);
+        for (int32_t i = c0; i < std::min(c0 + 512, context); ++i) {
+            walk_batch_add(batch, tokens[i % (int32_t) tokens.size()], i, {0}, false);
+        }
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+    }
+    llama_pos pos = context;
+    auto step = [&](bool labelled) {
+        walk_batch_clear(batch);
+        walk_batch_add(batch, tokens[pos % (int32_t) tokens.size()], pos, {0}, !labelled);
+        if (labelled) {
+            GGML_ASSERT(llama_opt_lesson(ctx, 1));
+            batch.label[0] = tokens[(pos + 1) % (int32_t) tokens.size()];
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        llama_synchronize(ctx);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        batch.label[0] = -1;
+        ++pos;
+        return ms;
+    };
+    auto mean = [&](bool labelled) {
+        step(labelled); // the first builds its graph: measured apart below
+        double sum = 0.0;
+        for (int i = 0; i < 8; ++i) {
+            sum += step(labelled);
+        }
+        return sum / 8;
+    };
+    const double first_labelled = step(true);
+    const double served = mean(false);
+    times.on = getenv("WALK_COST_OPS") != nullptr;
+    times.last = std::chrono::steady_clock::now();
+    const double learned = mean(true);
+    times.on = false;
+    if (!times.by_op.empty()) {
+        std::vector<std::pair<double, std::string>> ops;
+        for (const auto & [op, t] : times.by_op) {
+            ops.emplace_back(t.first, op + " (widest source " + std::to_string(t.second) + " elements)");
+        }
+        std::sort(ops.rbegin(), ops.rend());
+        for (size_t i = 0; i < std::min<size_t>(ops.size(), 8); ++i) {
+            printf("    %8.1f ms  %s\n", ops[i].first, ops[i].second.c_str());
+        }
+    }
+    printf("  one row at %d cached, shadow on %s: served %.1f ms, labelled %.1f ms (+%.1f), first labelled %.1f ms\n",
+        context, top > 0 ? ("the top " + std::to_string(top) + " blocks").c_str() : "every block", served, learned, learned - served, first_labelled);
+    llama_opt_batch_free(batch);
+    llama_free(ctx);
+    llama_adapter_lora_free(adapter);
+    std::remove(init.c_str());
+}
+
 static void sparse_head_decode(const common_params & params, llama_model * model, const std::string & init,
                                const std::vector<llama_token> & tokens) {
     struct result {
@@ -1280,6 +1388,17 @@ int main(int argc, char ** argv) {
             std::remove(head_init.c_str());
         } else {
             printf("output adapter: unavailable (model has no independent output.weight tensor)\n");
+        }
+        std::remove(init.c_str());
+        llama_model_free(model);
+        llama_backend_free();
+        return 0;
+    }
+
+    if (const char * env = getenv("WALK_LESSON_COST")) {
+        const int32_t context = atoi(env);
+        for (int32_t top : { 0, 4, 1 }) {
+            lesson_row_cost(params, model, tokens, context, top);
         }
         std::remove(init.c_str());
         llama_model_free(model);

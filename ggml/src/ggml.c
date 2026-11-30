@@ -7033,7 +7033,7 @@ static void ggml_flash_attn_ext_backward(
 
     // with grad sinks only K/V's last rows carry a gradient: from kv0 on, and nothing to K/V itself
     const bool sunk = tensor->src[GGML_FA_SRC_K_CUR] != NULL;
-    const int64_t kv0 = sunk ? k->ne[1] - tensor->src[GGML_FA_SRC_K_CUR]->ne[2] - (tensor->src[GGML_FA_SRC_K_TAP] ? tensor->src[GGML_FA_SRC_K_TAP]->ne[2] : 0) : 0;
+    int64_t kv0 = sunk ? k->ne[1] - tensor->src[GGML_FA_SRC_K_CUR]->ne[2] - (tensor->src[GGML_FA_SRC_K_TAP] ? tensor->src[GGML_FA_SRC_K_TAP]->ne[2] : 0) : 0;
     if (sunk) {
         size_t is = 0;
         dk_needed = ggml_backward_needs_grad(cgraph, grads_needed, tensor->src[GGML_FA_SRC_K_TAP], &is) || ggml_backward_needs_grad(cgraph, grads_needed, tensor->src[GGML_FA_SRC_K_CUR], &is);
@@ -7042,6 +7042,12 @@ static void ggml_flash_attn_ext_backward(
 
     int32_t tile = ggml_get_op_params_i32(tensor, 5); // slot 4 is upstream's n_kv_max
     if (tile == GGML_FA_BACK_NATIVE) {
+        // Continuum: a cache that is a constant to this graph (a lesson riding ordinary decodes reads her held KV) gets no
+        // gradient, so the K/V gradient is one row, never the window: dQ alone still reads every cached row, as the forward
+        // does (one labelled row at 32k cached: 103 ms of FLASH_ATTN_BACK writing dK/dV for all 32k rows, the M5 0.8B)
+        if (!sunk && !dk_needed && !dv_needed) {
+            kv0 = k->ne[1] - 1;
+        }
         struct ggml_tensor * b = ggml_flash_attn_back(ctx, q, k, v, mask, grad, scale, kv0);
         // views of the packed result: dQ shaped like q, dK/dV like k/v from row kv0
         const int64_t L = k->ne[1] - kv0;
