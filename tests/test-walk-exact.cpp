@@ -852,11 +852,14 @@ static void lesson_rows_decode(const common_params & params, llama_model * model
         bool neighbour = false;        // another mind's unlabelled decode row rides every decode
         bool cancel_first = false;     // a lesson over the first share is cancelled before the real one
         int64_t declared = 0;          // the lesson's declared rows (0: the reply's)
+        int32_t ubatch = 128;          // the context.s ubatch: a decode longer than it splits
+        bool refuse_last = false;      // the last share.s graph is refused once (a budget of one byte), then retried
     };
     auto run = [&](const run_spec & spec, int32_t * failed_at = nullptr) {
         auto cp = common_context_params_to_llama(params);
         cp.n_ctx = 512;
-        cp.n_batch = cp.n_ubatch = 128;
+        cp.n_batch = 128;
+        cp.n_ubatch = spec.ubatch;
         cp.n_seq_max = 2;
         cp.kv_unified = true;
         cp.flash_attn_type = flash ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -918,6 +921,19 @@ static void lesson_rows_decode(const common_params & params, llama_model * model
         GGML_ASSERT(!llama_opt_lesson(ctx, reply)); // one lesson open at a time
         int32_t from = 0;
         for (size_t k = 0; k < spec.shares.size(); ++k) {
+            if (spec.refuse_last && k + 1 == spec.shares.size()) {
+                llama_opt_set_memory_budget(ctx, 1);
+                const auto held = adapter_params(adapter);
+                const bool refused = decode_share(from, spec.shares[k]) != 0;
+                llama_opt_set_memory_budget(ctx, 0);
+                if (!refused) { // the budget binds device memory only: a CPU run allocates on the host
+                    printf("    share %zu: no device budget on this backend, refusal not exercised\n", k);
+                    from += spec.shares[k];
+                    break;
+                }
+                GGML_ASSERT(adapter_params(adapter) == held); // refused: nothing committed, the lesson still open
+                GGML_ASSERT(!llama_opt_lesson(ctx, reply));
+            }
             const int32_t status = decode_share(from, spec.shares[k]);
             if (status != 0) {
                 GGML_ASSERT(failed_at != nullptr);
@@ -953,6 +969,21 @@ static void lesson_rows_decode(const common_params & params, llama_model * model
     GGML_ASSERT(failed_at == 2);
     GGML_ASSERT(std::all_of(past.begin(), past.end(), [](float d) { return d == 0.0f; })); // nothing committed
     printf("  rows past the declared lesson refuse their decode and commit nothing: OK\n");
+    // what this catches (Codex on fba5a93fa): one decode split into ubatches whose first exactly completes the lesson
+    // committed before its excess rows were seen; the whole decode is admitted before any ubatch steps
+    failed_at = -1;
+    run_spec split = { { 40 } };
+    split.declared = 32;
+    split.ubatch = 32;
+    const auto split_past = run(split, &failed_at);
+    GGML_ASSERT(failed_at == 0);
+    GGML_ASSERT(std::all_of(split_past.begin(), split_past.end(), [](float d) { return d == 0.0f; }));
+    printf("  an overflowing decode split so its first ubatch completes the lesson commits nothing: OK\n");
+    // what this catches (Codex on fba5a93fa): a refused final share advanced and closed the lesson before its graph
+    // was allocated, losing it; refused then retried, the lesson's step is the clean one
+    run_spec retried = { { 40, 40, 16 } };
+    retried.refuse_last = true;
+    GGML_ASSERT(same_step(compare("three shares, the last refused then retried, vs three shares", run(retried), shares)));
 }
 
 static void sparse_head_decode(const common_params & params, llama_model * model, const std::string & init,

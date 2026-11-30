@@ -38,14 +38,20 @@ bool llama_context::opt_lesson(int64_t n_labels) {
     return true;
 }
 
-// the labelled rows of a ubatch inside an open lesson: false when they run past what it declared
+// a decode's labelled rows inside an open lesson, admitted whole before any of its ubatches steps: false when they
+// run past what it declared
 bool llama_context::opt_lesson_admits(int64_t n_labels) const {
     return !opt_lesson_open || opt_learn_labels_done + n_labels <= opt_learn_labels;
 }
 
-// the ubatch that completed the lesson took its step: the next labelled rows start another
-void llama_context::opt_lesson_close_if_done() {
-    if (opt_lesson_open && opt_learn_labels_done >= opt_learn_labels) {
+// a ubatch's lesson rows whose step evaluated: counted now, so a refused or failed step leaves the lesson as it was;
+// the ubatch that completed the lesson took its step, and the next labelled rows start another
+void llama_context::opt_lesson_evaluated(int64_t n_labels) {
+    if (!opt_lesson_open || n_labels == 0) {
+        return;
+    }
+    opt_learn_labels_done += n_labels;
+    if (opt_learn_labels_done >= opt_learn_labels) {
         opt_lesson_open       = false;
         opt_learn_labels      = 0;
         opt_learn_labels_done = 0;

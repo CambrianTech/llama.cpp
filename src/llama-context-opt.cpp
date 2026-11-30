@@ -581,18 +581,18 @@ bool llama_context::opt_ubatch(llm_graph_result * res, ggml_cgraph * gf, const l
         }
         return ok;
     }
+    int64_t lesson_rows = 0; // an open lesson's rows in this ubatch, counted once its step has evaluated
     if (xc == nullptr && opt_learn_labels > 0) {
         // llama_opt_learn, or a lesson riding ordinary decodes (llama_opt_lesson): one step, at the ubatch that
         // completes its labelled rows
         const int64_t nl = ubatch.n_labels();
-        if (!opt_lesson_admits(nl)) {
-            ggml_free(ctx_compute_opt);
-            opt_fail("more labelled rows than the open lesson declared");
-            return false;
+        const int64_t done = opt_learn_labels_done + nl;
+        ggml_opt_set_next_step(opt_ctx, done >= opt_learn_labels, (float) nl / (float) opt_learn_labels, nullptr);
+        if (opt_lesson_open) {
+            lesson_rows = nl; // a refused or failed step leaves the lesson as it was
+        } else {
+            opt_learn_labels_done = done;
         }
-        opt_learn_labels_done += nl;
-        ggml_opt_set_next_step(opt_ctx, opt_learn_labels_done >= opt_learn_labels, (float) nl / (float) opt_learn_labels, nullptr);
-        opt_lesson_close_if_done();
     }
     if (xc != nullptr) {
         ggml_opt_set_next_step(opt_ctx, xc->period_end, xc->loss_scale, res->t_walk_surrogate);
@@ -665,6 +665,7 @@ bool llama_context::opt_ubatch(llm_graph_result * res, ggml_cgraph * gf, const l
     if (xc != nullptr && !res->t_walk_state.empty()) {
         walk->acc.state_ready = true;
     }
+    opt_lesson_evaluated(lesson_rows);
     return true;
 }
 
@@ -1277,6 +1278,10 @@ bool llama_context::labels_refused(const char * who) const {
     }
     if (!opt_ctx) {
         LLAMA_LOG_ERROR("%s: labelled rows require an initialized optimizer\n", who);
+        return true;
+    }
+    if (!opt_lesson_admits(balloc->get_n_labels())) { // the whole decode, before any of its ubatches steps
+        LLAMA_LOG_ERROR("%s: more labelled rows than the open lesson declared\n", who);
         return true;
     }
     if (const char * why = memory->training_error(balloc->get_batch(), cparams.flash_attn)) {

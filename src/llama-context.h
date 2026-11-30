@@ -361,7 +361,7 @@ struct llama_context {
     llama_opt_learn_status opt_learn_step();
     bool opt_lesson(int64_t n_labels); // Continuum (llama-context-lesson.cpp)
     bool opt_lesson_admits(int64_t n_labels) const;
-    void opt_lesson_close_if_done();
+    void opt_lesson_evaluated(int64_t n_labels);
     bool opt_learn_tile(uint32_t tile);
     bool opt_tiles_past_ubatch();
     bool opt_tiles_admit(const llama_token * labels, int32_t n);
