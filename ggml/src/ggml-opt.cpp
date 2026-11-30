@@ -56,6 +56,10 @@ struct ggml_opt_context {
     void * graph_allocation_user_data = nullptr;
     ggml_opt_static_allocation_callback static_allocation_callback = nullptr;
     void * static_allocation_user_data = nullptr;
+    // Continuum: the caller's block for the static tensors (ggml_opt_set_static_storage); its step count's slot
+    ggml_opt_static_storage    static_storage       = nullptr;
+    void                     * static_storage_user_data = nullptr;
+    int64_t                  * static_steps         = nullptr;
     std::mt19937               rng;
     enum ggml_opt_loss_type    loss_type;
     enum ggml_opt_build_type   build_type;
@@ -564,6 +568,65 @@ static bool ggml_opt_static_allocation_allowed(ggml_opt_context_t opt_ctx, ggml_
     return false;
 }
 
+// The static tensors' one allocation (gradient accumulators, AdamW moments): in the caller's block when it gives one
+// (ggml_opt_set_static_storage, MIND-PARTS §8c point 3), else a buffer of the backend's own. `reset` is zeroed only
+// when the memory is fresh: a restored block keeps its moments and its step count.
+static bool ggml_opt_alloc_static(ggml_opt_context_t opt_ctx, ggml_cgraph * reset) {
+    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0));
+    // where the trained parameters live: a step updates m and v in place beside them, and a step the scheduler ran on
+    // another device's copy of them loses that update (her adapter on the host while the first backend is a GPU: the
+    // optimizer's own buffer on that GPU trained at cosine 0.942 against moments kept beside the adapter, the M5,
+    // 2026-11-30, WALK_LESSON_ONLY -ngl 0)
+    for (const auto & [param, m] : opt_ctx->param_m) {
+        if (param->buffer != nullptr) {
+            buft = ggml_backend_buffer_get_type(param->buffer);
+        }
+        break; // every parameter of one shadow lives in one buffer type
+    }
+    if (!opt_ctx->static_storage) {
+        if (!ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_static, buft, "optimizer_static")) { return false; }
+        opt_ctx->buf_static = ggml_backend_alloc_ctx_tensors_from_buft(opt_ctx->ctx_static, buft);
+        ggml_graph_reset(reset);
+        return true;
+    }
+    // every static tensor at the buffer type's alignment, in creation order: the same params lay a block out the same
+    const size_t alignment = ggml_backend_buft_get_alignment(buft);
+    size_t bytes = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(opt_ctx->ctx_static); t != nullptr; t = ggml_get_next_tensor(opt_ctx->ctx_static, t)) {
+        if (t->data == nullptr && t->view_src == nullptr) {
+            bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), alignment);
+        }
+    }
+    ggml_opt_static_block block = { nullptr, nullptr, false };
+    if (bytes == 0 || !opt_ctx->static_storage(bytes, buft, &block, opt_ctx->static_storage_user_data) ||
+            block.buffer == nullptr || block.steps == nullptr || ggml_backend_buffer_get_size(block.buffer) < bytes) {
+        if (block.buffer != nullptr) {
+            ggml_backend_buffer_free(block.buffer);
+        }
+        opt_ctx->refusal = "the optimizer's block was not given at the size asked";
+        return false;
+    }
+    ggml_tallocr talloc = ggml_tallocr_new(block.buffer);
+    for (ggml_tensor * t = ggml_get_first_tensor(opt_ctx->ctx_static); t != nullptr; t = ggml_get_next_tensor(opt_ctx->ctx_static, t)) {
+        if (t->data == nullptr && t->view_src == nullptr && ggml_tallocr_alloc(&talloc, t) != GGML_STATUS_SUCCESS) {
+            ggml_backend_buffer_free(block.buffer);
+            opt_ctx->refusal = "the optimizer's block could not hold its tensors";
+            return false;
+        }
+    }
+    opt_ctx->buf_static   = block.buffer;
+    opt_ctx->static_steps = block.steps;
+    GGML_LOG_INFO("%s: optimizer static state in the caller's block: %zu bytes as %s, %s\n", __func__, bytes,
+        ggml_backend_buft_name(buft), block.restored ? "restored" : "fresh");
+    if (block.restored) {
+        opt_ctx->iter = *block.steps + 1; // iter counts from 1 (ggml_opt_committed_steps)
+    } else {
+        ggml_graph_reset(reset);
+        *block.steps = 0;
+    }
+    return true;
+}
+
 static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
     GGML_ASSERT(opt_ctx->ctx_compute && "no compute context set, either use static graphs or set one with ggml_opt_prepare_alloc");
     GGML_ASSERT((!opt_ctx->static_graphs || opt_ctx->inputs->data) && "when using static graphs the inputs must be allocated statically");
@@ -754,11 +817,7 @@ static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
         }
     } else if (opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_FORWARD) {
         if (!allocate) { return true; }
-        if (!ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_static,
-                ggml_backend_get_default_buffer_type(ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0)), "optimizer_static")) { return false; }
-        opt_ctx->buf_static = ggml_backend_alloc_ctx_tensors(
-            opt_ctx->ctx_static, ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0));
-        return true;
+        return ggml_opt_alloc_static(opt_ctx, nullptr);
     }
 
     // Refused by the op's name before anything is built: ggml_build_backward_expand aborts on such a
@@ -854,10 +913,7 @@ static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
         }
     } else if (opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_GRAD) {
         if (!allocate) { return true; }
-        if (!ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_static,
-                ggml_backend_get_default_buffer_type(ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0)), "optimizer_static")) { return false; }
-        opt_ctx->buf_static = ggml_backend_alloc_ctx_tensors(opt_ctx->ctx_static, ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0));
-        ggml_graph_reset(opt_ctx->gb_grad);
+        if (!ggml_opt_alloc_static(opt_ctx, opt_ctx->gb_grad)) { return false; }
     }
 
     GGML_ASSERT(opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_OPT);
@@ -903,15 +959,13 @@ static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
 
     // Admit all newly owned buffers before allocating either one. A host refusal must
     // not leave device residency allocated from an otherwise refused preparation.
-    if (!opt_ctx->buf_static && !ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_static,
+    if (!opt_ctx->buf_static && !opt_ctx->static_storage && !ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_static,
             ggml_backend_get_default_buffer_type(ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0)), "optimizer_static")) { return false; }
     if (!ggml_opt_static_allocation_allowed(opt_ctx, opt_ctx->ctx_cpu,
             ggml_backend_cpu_buffer_type(), "optimizer_host")) { return false; }
 
     if (!opt_ctx->buf_static) {
-        opt_ctx->buf_static = ggml_backend_alloc_ctx_tensors(
-            opt_ctx->ctx_static, ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0));
-        ggml_graph_reset(opt_ctx->gb_opt);
+        if (!ggml_opt_alloc_static(opt_ctx, opt_ctx->gb_opt)) { return false; }
         // what one optimizer keeps resident between steps (gradient accumulators, AdamW moments):
         // the per-mind memory cost a serving context carries for each shadow that learns
         GGML_LOG_INFO("%s: optimizer static buffer %zu bytes (%zu params)\n", __func__,
@@ -1012,6 +1066,11 @@ void ggml_opt_set_static_allocation_callback(ggml_opt_context_t opt_ctx,
     opt_ctx->static_allocation_user_data = user_data;
 }
 
+void ggml_opt_set_static_storage(ggml_opt_context_t opt_ctx, ggml_opt_static_storage storage, void * user_data) {
+    opt_ctx->static_storage = storage;
+    opt_ctx->static_storage_user_data = user_data;
+}
+
 // iter starts at 1 and advances once per applied optimizer step (ggml_opt_eval), so the committed
 // count is one less; a reset with optimizer=true returns it to 0.
 int64_t ggml_opt_committed_steps(ggml_opt_context_t opt_ctx) {
@@ -1032,6 +1091,7 @@ void ggml_opt_reset(ggml_opt_context_t opt_ctx, bool optimizer) {
     if (optimizer) {
         ggml_graph_reset(opt_ctx->gb_opt);
         opt_ctx->iter = 1;
+        if (opt_ctx->static_steps) { *opt_ctx->static_steps = 0; }
     } else {
         ggml_graph_reset(opt_ctx->gb_grad);
     }
@@ -2051,6 +2111,7 @@ enum ggml_status ggml_opt_eval_step(ggml_opt_context_t opt_ctx, ggml_opt_result_
         return status;
     }
     opt_ctx->iter += opt_ctx->allocated_graph == opt_ctx->gb_opt;
+    if (opt_ctx->static_steps) { *opt_ctx->static_steps = opt_ctx->iter - 1; } // the block carries its committed steps
     opt_ctx->opt_i = (opt_ctx->opt_i + 1) % opt_ctx->opt_period;
     if (opt_ctx->allocated_graph == opt_ctx->gb_opt) {
         opt_ctx->period_fresh = true;

@@ -631,6 +631,8 @@ private:
     // one optimizer per shadow on a serving context (each mind's moments and accumulators, kept
     // across switches); opt_ctx points at the active one. Empty when the base itself trains.
     std::map<const llama_adapter_lora *, ggml_opt_context_t> opt_minds;
+    // each shadow's storage for its optimizer state (llama_opt_block), kept for as long as its optimizer
+    std::map<const llama_adapter_lora *, llama_opt_params> opt_storages;
     // the optimizer parameters every shadow's optimizer is created with (set by the first opt_init)
     ggml_opt_params opt_params_base{};
     // this context is configured for training (its scheduler and graph sized for it, and some

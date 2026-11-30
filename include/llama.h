@@ -2039,6 +2039,17 @@ extern "C" {
     // always returns true
     LLAMA_API bool llama_opt_param_filter_all(const struct ggml_tensor * tensor, void * userdata);
 
+    // Continuum (MIND-PARTS §8c point 3): memory the caller owns for a shadow's optimizer state (her gene's block, mapped
+    // for the optimizer's life): `size` bytes at `data`, aligned as asked, `steps` the slot for its committed step count,
+    // `restored` when it holds state saved before. The context wraps it for the device her adapter lives on.
+    struct llama_opt_block {
+        void    * data;
+        size_t    size;
+        int64_t * steps;
+        bool      restored;
+    };
+    typedef bool (*llama_opt_static_storage)(size_t bytes, size_t alignment, struct llama_opt_block * block, void * user_data);
+
     struct llama_opt_params {
         uint32_t n_ctx_train; // assumed context size post training, use context size specified in llama_context if 0
 
@@ -2078,6 +2089,9 @@ extern "C" {
         void * static_admission_data;
         ggml_backend_sched_allocation_callback workspace_admission;
         void * workspace_admission_data;
+        // Continuum (MIND-PARTS §8c point 3): where the shadow's optimizer state lives (llama_opt_block); NULL: ggml allocates it
+        llama_opt_static_storage static_storage;
+        void * static_storage_data;
     };
 
     // false, with nothing changed and llama_opt_failure saying why, when the adapter to train cannot

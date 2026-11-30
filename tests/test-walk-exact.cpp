@@ -34,6 +34,12 @@
 #include <string>
 #include <chrono>
 #include <vector>
+#include <functional>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 // The test drives the labelled public llama_batch (llama_opt_batch_init, decoded by walk_decode below); upstream removed
 // common_batch_clear/common_batch_add with the move to llama_batch_ext, so the test keeps its own two.
@@ -986,6 +992,168 @@ static void lesson_rows_decode(const common_params & params, llama_model * model
     GGML_ASSERT(same_step(compare("three shares, the last refused then retried, vs three shares", run(retried), shares)));
 }
 
+#if defined(__unix__) || defined(__APPLE__)
+// Her optimizer state in her gene's block (MIND-PARTS §8c point 3): a file-backed mapping, its first page the header
+// holding the committed step count, the optimizer's tensors after it. Mapped for the whole test, never unmapped.
+struct lesson_block {
+    std::string path;
+    void *      base     = nullptr;
+    size_t      cap      = 0;
+    bool        restored = false;
+    static const size_t header = 16384; // one page on every host this runs on, so the tensors start page-aligned
+    static bool give(size_t bytes, size_t alignment, llama_opt_block * out, void * ud) {
+        auto * b = static_cast<lesson_block *>(ud);
+        if (header % alignment != 0 || header + bytes > b->cap) { return false; }
+        out->data     = static_cast<char *>(b->base) + header;
+        out->size     = bytes;
+        out->steps    = static_cast<int64_t *>(b->base);
+        out->restored = b->restored;
+        return true;
+    }
+    // demote: everything written back to its file, its resident pages given up; the next read faults them in
+    void demote() const {
+        GGML_ASSERT(msync(base, cap, MS_SYNC) == 0);
+        GGML_ASSERT(madvise(base, cap, MADV_DONTNEED) == 0);
+    }
+    int64_t steps() const { return *static_cast<const int64_t *>(base); }
+    std::vector<uint8_t> moments() const {
+        const auto * p = static_cast<const uint8_t *>(base);
+        return std::vector<uint8_t>(p + header, p + cap);
+    }
+};
+
+// what this catches (Cormac on §8c point 3): an optimizer whose tensors dangle or whose moments are lost when her
+// block is demoted between steps, a restored block zeroed by the allocation's reset, or a step count that does not
+// travel with the block
+static void lesson_block_decode(const common_params & params, llama_model * model, const std::string & init,
+                                const std::vector<llama_token> & tokens) {
+    const int32_t context = 64, reply = 96;
+    lesson_block block;
+    block.path = init + ".optimizer.block";
+    block.cap  = lesson_block::header + (64u << 20);
+    {
+        const int fd = open(block.path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        GGML_ASSERT(fd >= 0 && ftruncate(fd, (off_t) block.cap) == 0);
+        block.base = mmap(nullptr, block.cap, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        GGML_ASSERT(block.base != MAP_FAILED);
+        close(fd);
+    }
+    auto adam = [](void *) {
+        auto p = ggml_opt_get_default_optimizer_params(nullptr);
+        p.adamw.alpha = LR;
+        p.adamw.wd = 0.0f;
+        return p;
+    };
+    // `lessons` lessons of `reply` rows on one context from a fresh adapter, its optimizer state in `storage` when
+    // given; `between` runs after each lesson but the last. The adapter's delta and the shadow's committed steps.
+    auto run = [&](lesson_block * storage, int32_t lessons, const std::function<void()> & between, int64_t * steps) {
+        auto cp = common_context_params_to_llama(params);
+        cp.n_ctx = 512;
+        cp.n_batch = cp.n_ubatch = 128;
+        cp.kv_unified = true;
+        llama_context * ctx = llama_init_from_model(model, cp);
+        GGML_ASSERT(ctx);
+        llama_adapter_lora * adapter = llama_adapter_lora_init(model, init.c_str());
+        float scale = 1.0f;
+        GGML_ASSERT(llama_set_adapters_lora(ctx, &adapter, 1, &scale) == 0);
+        llama_opt_params op{};
+        op.param_filter = llama_opt_param_filter_all;
+        op.get_opt_pars = adam;
+        op.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
+        op.adapter = adapter;
+        op.static_storage = storage ? lesson_block::give : nullptr;
+        op.static_storage_data = storage;
+        GGML_ASSERT(llama_opt_init(ctx, model, op));
+        const auto before = adapter_params(adapter);
+        llama_batch batch = llama_opt_batch_init(128);
+        walk_batch_clear(batch);
+        for (int32_t i = 0; i < context; ++i) {
+            walk_batch_add(batch, tokens[i], i, {0}, false);
+        }
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        for (int32_t lesson = 0; lesson < lessons; ++lesson) {
+            GGML_ASSERT(llama_opt_lesson(ctx, reply));
+            walk_batch_clear(batch);
+            for (int32_t i = 0; i < reply; ++i) {
+                const int32_t at = context + lesson * reply + i;
+                walk_batch_add(batch, tokens[at], at, {0}, false);
+                batch.label[batch.n_tokens - 1] = tokens[at + 1];
+            }
+            GGML_ASSERT(walk_decode(ctx, batch) == 0);
+            std::fill(batch.label, batch.label + batch.n_tokens, -1);
+            if (lesson + 1 < lessons) {
+                llama_synchronize(ctx); // a demotion waits for the device's writes to her block
+                between();
+            }
+        }
+        *steps = llama_opt_shadow_steps(ctx, adapter);
+        auto delta = adapter_params(adapter);
+        for (size_t i = 0; i < delta.size(); ++i) {
+            delta[i] -= before[i];
+        }
+        llama_opt_batch_free(batch);
+        llama_free(ctx);
+        llama_adapter_lora_free(adapter);
+        return delta;
+    };
+    int64_t steps = 0;
+    const auto owned = run(nullptr, 2, [] {}, &steps);
+    GGML_ASSERT(steps == 2);
+    const auto blocked = run(&block, 2, [&] { block.demote(); }, &steps);
+    GGML_ASSERT(steps == 2 && block.steps() == 2);
+    GGML_ASSERT(same_step(compare("two AdamW lessons, her block demoted between them, vs the optimizer's own buffer", blocked, owned)));
+    // restored: one lesson fills the block; a fresh context restores it: its moments are not zeroed, its count goes on
+    GGML_ASSERT(std::memset(block.base, 0, block.cap) == block.base);
+    block.restored = false;
+    run(&block, 1, [] {}, &steps);
+    GGML_ASSERT(steps == 1 && block.steps() == 1);
+    block.demote();
+    const auto kept = block.moments();
+    block.restored = true;
+    {
+        auto cp = common_context_params_to_llama(params);
+        cp.n_ctx = 512;
+        cp.n_batch = cp.n_ubatch = 128;
+        cp.kv_unified = true;
+        llama_context * ctx = llama_init_from_model(model, cp);
+        llama_adapter_lora * adapter = llama_adapter_lora_init(model, init.c_str());
+        float scale = 1.0f;
+        GGML_ASSERT(ctx && llama_set_adapters_lora(ctx, &adapter, 1, &scale) == 0);
+        llama_opt_params op{};
+        op.param_filter = llama_opt_param_filter_all;
+        op.get_opt_pars = adam;
+        op.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
+        op.adapter = adapter;
+        op.static_storage = lesson_block::give;
+        op.static_storage_data = &block;
+        GGML_ASSERT(llama_opt_init(ctx, model, op));
+        llama_batch batch = llama_opt_batch_init(128);
+        walk_batch_clear(batch);
+        for (int32_t i = 0; i < context; ++i) {
+            walk_batch_add(batch, tokens[i], i, {0}, false);
+        }
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        GGML_ASSERT(llama_opt_lesson(ctx, reply));
+        walk_batch_clear(batch);
+        for (int32_t i = 0; i < reply; ++i) {
+            walk_batch_add(batch, tokens[context + i], context + i, {0}, false);
+            batch.label[batch.n_tokens - 1] = tokens[context + i + 1];
+        }
+        // the first labelled decode allocates the optimizer on her restored block: nothing zeroed before its step
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        llama_synchronize(ctx); // the device's writes land before her block is read, as before any demotion
+        GGML_ASSERT(llama_opt_shadow_steps(ctx, adapter) == 2 && block.steps() == 2);
+        GGML_ASSERT(block.moments() != kept); // the step wrote into her block: it is the optimizer's live storage
+        llama_opt_batch_free(batch);
+        llama_free(ctx);
+        llama_adapter_lora_free(adapter);
+    }
+    printf("  her optimizer block: demoted between steps equals the owned buffer, restored it keeps its moments and its count: OK\n");
+    munmap(block.base, block.cap);
+    std::remove(block.path.c_str());
+}
+#endif
+
 static void sparse_head_decode(const common_params & params, llama_model * model, const std::string & init,
                                const std::vector<llama_token> & tokens) {
     struct result {
@@ -1119,6 +1287,9 @@ int main(int argc, char ** argv) {
     if (getenv("WALK_LESSON_ONLY")) {
         lesson_rows_decode(params, model, init, tokens, false, GGML_TYPE_F32);
         lesson_rows_decode(params, model, init, tokens, true, GGML_TYPE_Q8_0);
+#if defined(__unix__) || defined(__APPLE__)
+        lesson_block_decode(params, model, init, tokens);
+#endif
         std::remove(init.c_str());
         llama_model_free(model);
         llama_backend_free();

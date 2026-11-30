@@ -193,6 +193,31 @@ bool llama_opt_measure_shadow_graph(llama_context * ctx, llama_opt_params params
             llama_context::opt_measure_phase::whole_reply_commit, reply_rows, lesson_rows);
 }
 
+// the caller's memory (llama_opt_block) wrapped for the device the trained parameters live on: zero copy where that
+// device maps host memory (Metal, the CPU); refused, by the allocation's name, where it cannot yet (pinned staging)
+static bool opt_static_storage(size_t bytes, ggml_backend_buffer_type_t buft, ggml_opt_static_block * out, void * user_data) {
+    const auto * params = static_cast<const llama_opt_params *>(user_data);
+    ggml_backend_dev_t dev = ggml_backend_buft_is_host(buft) ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) : ggml_backend_buft_get_device(buft);
+    if (dev == nullptr) {
+        return false;
+    }
+    ggml_backend_dev_props props;
+    ggml_backend_dev_get_props(dev, &props);
+    if (!props.caps.buffer_from_host_ptr) {
+        return false;
+    }
+    llama_opt_block block = { nullptr, 0, nullptr, false };
+    const size_t alignment = ggml_backend_buft_get_alignment(buft);
+    if (!params->static_storage(bytes, alignment, &block, params->static_storage_data) || block.data == nullptr || block.size < bytes ||
+            block.steps == nullptr || reinterpret_cast<uintptr_t>(block.data) % alignment != 0) {
+        return false;
+    }
+    out->buffer   = ggml_backend_dev_buffer_from_host_ptr(dev, block.data, block.size, block.size);
+    out->steps    = block.steps;
+    out->restored = block.restored;
+    return out->buffer != nullptr;
+}
+
 static void opt_bind_admission(ggml_opt_context_t optimizer, const llama_opt_params & params) {
     ggml_opt_set_static_allocation_callback(optimizer, params.static_admission, params.static_admission_data);
     ggml_opt_set_graph_allocation_callback(optimizer, params.workspace_admission, params.workspace_admission_data);
@@ -277,6 +302,10 @@ bool llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     ggml_opt_params opt_params = opt_params_for(lopt_params);
     opt_ctx = ggml_opt_init(opt_params);
     opt_bind_admission(opt_ctx, lopt_params);
+    if (lopt_params.static_storage != nullptr) {
+        auto & kept = opt_storages[lopt_params.adapter] = lopt_params; // the provider outlives the optimizer it feeds
+        ggml_opt_set_static_storage(opt_ctx, opt_static_storage, &kept);
+    }
     opt_workspace_admission = lopt_params.workspace_admission;
     opt_workspace_admission_data = lopt_params.workspace_admission_data;
     ggml_opt_set_alloc_budget(opt_ctx, opt_memory_budget);
@@ -398,6 +427,7 @@ bool llama_context::opt_release(const llama_adapter_lora * adapter) {
         cparams.walk_active = false;
     }
     ggml_opt_free(mind->second);
+    opt_storages.erase(mind->first);
     opt_minds.erase(mind);
     return true;
 }

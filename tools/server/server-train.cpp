@@ -1059,6 +1059,8 @@ void server_trainer::run(json req, examples_data ex) {
         /*static_admission_data =*/ nullptr,
         /*workspace_admission =*/ nullptr,
         /*workspace_admission_data =*/ nullptr,
+        /*static_storage =*/ nullptr,
+        /*static_storage_data =*/ nullptr,
     };
     // THE BUDGET COVERS THE WHOLE RUN (continuum, the 5090, 2026-10-11): the training context's own
     // memory (its Q8_0 K/V for the whole window, and any recurrent state) is allocated when it is

@@ -166,6 +166,20 @@ extern "C" {
     GGML_API void ggml_opt_set_static_allocation_callback(ggml_opt_context_t opt_ctx,
             ggml_opt_static_allocation_callback callback, void * user_data);
 
+    // Continuum (MIND-PARTS §8c point 3): the optimizer's static tensors (gradient accumulators, AdamW moments) live
+    // in a buffer the caller gives over memory it owns, instead of one ggml allocates. The storage gives a buffer of at
+    // least `bytes` usable as `buft` (the type the trained parameters live in: a step updates the moments in place
+    // beside them), `steps` where the optimizer keeps its committed step count (AdamW's bias correction), and whether
+    // the memory holds restored state: a restored one's moments are kept, a fresh one is zeroed. ggml frees the buffer
+    // object at ggml_opt_free, never the memory under it.
+    struct ggml_opt_static_block {
+        ggml_backend_buffer_t buffer;
+        int64_t             * steps;
+        bool                  restored;
+    };
+    typedef bool (*ggml_opt_static_storage)(size_t bytes, ggml_backend_buffer_type_t buft, struct ggml_opt_static_block * block, void * user_data);
+    GGML_API void ggml_opt_set_static_storage(ggml_opt_context_t opt_ctx, ggml_opt_static_storage storage, void * user_data);
+
 
     // Checked by the existing scheduler plan before any shared workspace allocation.
     GGML_API void ggml_opt_set_graph_allocation_callback(ggml_opt_context_t opt_ctx,
