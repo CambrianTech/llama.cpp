@@ -2048,7 +2048,7 @@ extern "C" {
         int64_t * steps;
         bool      restored;
     };
-    typedef bool (*llama_opt_static_storage)(size_t bytes, size_t alignment, struct llama_opt_block * block, void * user_data);
+    typedef bool (*llama_opt_static_storage)(size_t bytes, uint64_t layout, size_t alignment, struct llama_opt_block * block, void * user_data);
 
     struct llama_opt_params {
         uint32_t n_ctx_train; // assumed context size post training, use context size specified in llama_context if 0

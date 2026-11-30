@@ -1001,12 +1001,15 @@ struct lesson_block {
     size_t      cap      = 0;
     bool        restored = false;
     static const size_t header = 16384; // one page on every host this runs on, so the tensors start page-aligned
-    static bool give(size_t bytes, size_t alignment, llama_opt_block * out, void * ud) {
+    static bool give(size_t bytes, uint64_t layout, size_t alignment, llama_opt_block * out, void * ud) {
         auto * b = static_cast<lesson_block *>(ud);
         if (header % alignment != 0 || header + bytes > b->cap) { return false; }
+        auto * words = static_cast<uint64_t *>(b->base);
+        if (b->restored && words[1] != layout) { return false; } // written for another layout: refused
+        words[1] = layout;
         out->data     = static_cast<char *>(b->base) + header;
         out->size     = bytes;
-        out->steps    = static_cast<int64_t *>(b->base);
+        out->steps    = static_cast<int64_t *>(b->base); // word 0: the steps; word 1: the layout
         out->restored = b->restored;
         return true;
     }

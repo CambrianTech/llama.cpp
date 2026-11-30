@@ -170,6 +170,8 @@ extern "C" {
     // in a buffer the caller gives over memory it owns, instead of one ggml allocates. The storage gives a buffer of at
     // least `bytes` usable as `buft` (the type the trained parameters live in: a step updates the moments in place
     // beside them), `steps` where the optimizer keeps its committed step count (AdamW's bias correction), and whether
+    // `layout` fingerprints the static tensors (each one's name, type and shape, in order): memory restored for another
+    // layout must be refused, whatever its size.
     // the memory holds restored state: a restored one's moments are kept, a fresh one is zeroed. ggml frees the buffer
     // object at ggml_opt_free, never the memory under it.
     struct ggml_opt_static_block {
@@ -177,7 +179,7 @@ extern "C" {
         int64_t             * steps;
         bool                  restored;
     };
-    typedef bool (*ggml_opt_static_storage)(size_t bytes, ggml_backend_buffer_type_t buft, struct ggml_opt_static_block * block, void * user_data);
+    typedef bool (*ggml_opt_static_storage)(size_t bytes, uint64_t layout, ggml_backend_buffer_type_t buft, struct ggml_opt_static_block * block, void * user_data);
     GGML_API void ggml_opt_set_static_storage(ggml_opt_context_t opt_ctx, ggml_opt_static_storage storage, void * user_data);
 
 

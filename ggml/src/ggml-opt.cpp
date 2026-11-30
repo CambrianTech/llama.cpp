@@ -571,6 +571,19 @@ static bool ggml_opt_static_allocation_allowed(ggml_opt_context_t opt_ctx, ggml_
 // The static tensors' one allocation (gradient accumulators, AdamW moments): in the caller's block when it gives one
 // (ggml_opt_set_static_storage, MIND-PARTS §8c point 3), else a buffer of the backend's own. `reset` is zeroed only
 // when the memory is fresh: a restored block keeps its moments and its step count.
+// one tensor into a layout fingerprint: memory written for one layout is never read as another, even of equal size
+static uint64_t ggml_opt_layout_mix(uint64_t hash, const ggml_tensor * t) {
+    auto mix = [&](const void * bytes, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            hash = (hash ^ static_cast<const uint8_t *>(bytes)[i]) * 1099511628211ull;
+        }
+    };
+    mix(t->name, strnlen(t->name, GGML_MAX_NAME));
+    mix(&t->type, sizeof(t->type));
+    mix(t->ne, sizeof(t->ne));
+    return hash;
+}
+
 static bool ggml_opt_alloc_static(ggml_opt_context_t opt_ctx, ggml_cgraph * reset) {
     ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(ggml_backend_sched_get_backend(opt_ctx->backend_sched, 0));
     // where the trained parameters live: a step updates m and v in place beside them, and a step the scheduler ran on
@@ -592,13 +605,15 @@ static bool ggml_opt_alloc_static(ggml_opt_context_t opt_ctx, ggml_cgraph * rese
     // every static tensor at the buffer type's alignment, in creation order: the same params lay a block out the same
     const size_t alignment = ggml_backend_buft_get_alignment(buft);
     size_t bytes = 0;
+    uint64_t layout = 14695981039346656037ull; // FNV-1a over each tensor's name, type and shape, in creation order
     for (ggml_tensor * t = ggml_get_first_tensor(opt_ctx->ctx_static); t != nullptr; t = ggml_get_next_tensor(opt_ctx->ctx_static, t)) {
         if (t->data == nullptr && t->view_src == nullptr) {
             bytes += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), alignment);
+            layout = ggml_opt_layout_mix(layout, t);
         }
     }
     ggml_opt_static_block block = { nullptr, nullptr, false };
-    if (bytes == 0 || !opt_ctx->static_storage(bytes, buft, &block, opt_ctx->static_storage_user_data) ||
+    if (bytes == 0 || !opt_ctx->static_storage(bytes, layout, buft, &block, opt_ctx->static_storage_user_data) ||
             block.buffer == nullptr || block.steps == nullptr || ggml_backend_buffer_get_size(block.buffer) < bytes) {
         if (block.buffer != nullptr) {
             ggml_backend_buffer_free(block.buffer);
@@ -843,6 +858,7 @@ static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
             ggml_tensor * node = opt_ctx->gf->nodes[i];
             if (node->flags & GGML_TENSOR_FLAG_LOSS) {
                 opt_ctx->loss_grad_acc = ggml_new_tensor(opt_ctx->ctx_static, GGML_TYPE_F32, GGML_MAX_DIMS, node->ne);
+                ggml_set_name(opt_ctx->loss_grad_acc, "loss.grad_acc"); // named: a static block's layout is bound by name
             }
             if (!(node->flags & GGML_TENSOR_FLAG_PARAM)) {
                 continue;
@@ -850,10 +866,13 @@ static bool ggml_opt_build(ggml_opt_context_t opt_ctx, bool allocate = true) {
             opt_ctx->checkpoint_parameters.insert(node);
             if (accumulate) {
                 opt_ctx->param_grad_acc[node] = ggml_new_tensor(opt_ctx->ctx_static, GGML_TYPE_F32, GGML_MAX_DIMS, node->ne);
+                ggml_format_name(opt_ctx->param_grad_acc[node], "%s.grad_acc", node->name);
             }
             if (need_momenta && opt_ctx->build_type_alloc >= GGML_OPT_BUILD_TYPE_OPT) {
                 opt_ctx->param_m[node] = ggml_new_tensor(opt_ctx->ctx_static, GGML_TYPE_F32, GGML_MAX_DIMS, node->ne);
                 opt_ctx->param_v[node] = ggml_new_tensor(opt_ctx->ctx_static, GGML_TYPE_F32, GGML_MAX_DIMS, node->ne);
+                ggml_format_name(opt_ctx->param_m[node], "%s.m", node->name);
+                ggml_format_name(opt_ctx->param_v[node], "%s.v", node->name);
             }
         }
     }
