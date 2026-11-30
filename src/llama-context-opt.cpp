@@ -582,10 +582,17 @@ bool llama_context::opt_ubatch(llm_graph_result * res, ggml_cgraph * gf, const l
         return ok;
     }
     if (xc == nullptr && opt_learn_labels > 0) {
-        // llama_opt_learn: one step per call, at the ubatch that completes its labelled rows
+        // llama_opt_learn, or a lesson riding ordinary decodes (llama_opt_lesson): one step, at the ubatch that
+        // completes its labelled rows
         const int64_t nl = ubatch.n_labels();
+        if (!opt_lesson_admits(nl)) {
+            ggml_free(ctx_compute_opt);
+            opt_fail("more labelled rows than the open lesson declared");
+            return false;
+        }
         opt_learn_labels_done += nl;
         ggml_opt_set_next_step(opt_ctx, opt_learn_labels_done >= opt_learn_labels, (float) nl / (float) opt_learn_labels, nullptr);
+        opt_lesson_close_if_done();
     }
     if (xc != nullptr) {
         ggml_opt_set_next_step(opt_ctx, xc->period_end, xc->loss_scale, res->t_walk_surrogate);

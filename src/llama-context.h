@@ -359,6 +359,9 @@ struct llama_context {
     bool opt_learn_begin(llama_seq_id seq, llama_pos n_cached, const llama_token * tokens,
             const llama_token * labels, int32_t n, const llama_token * restore_tokens, int32_t n_restore, ggml_opt_result_t result);
     llama_opt_learn_status opt_learn_step();
+    bool opt_lesson(int64_t n_labels); // Continuum (llama-context-lesson.cpp)
+    bool opt_lesson_admits(int64_t n_labels) const;
+    void opt_lesson_close_if_done();
     bool opt_learn_tile(uint32_t tile);
     bool opt_tiles_past_ubatch();
     bool opt_tiles_admit(const llama_token * labels, int32_t n);
@@ -674,6 +677,8 @@ private:
     // completes them takes the step, each weighted by its share)
     int64_t           opt_learn_labels      = 0;
     int64_t           opt_learn_labels_done = 0;
+    // llama_opt_lesson: the labels above belong to a lesson riding ordinary decodes, closed by the ubatch that completes it
+    bool              opt_lesson_open       = false;
 
     ggml_threadpool_t threadpool       = nullptr;
     ggml_threadpool_t threadpool_batch = nullptr;

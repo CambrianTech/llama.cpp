@@ -839,6 +839,122 @@ static void multi_label_decode(const common_params & params, llama_model * model
     GGML_ASSERT(same_step(compare("weights 2,2 vs twice the unweighted step", step({0, 1}, {2.0f, 2.0f}), scaled(joint, 2.0f))));
     GGML_ASSERT(same_step(compare("weights 1,0 vs half of row 0's own step (a mean over 2 rows)", step({0, 1}, {1.0f, 0.0f}), scaled(step({0}), 0.5f))));
 }
+// what this catches (MIND-PARTS §8c, llama_opt_lesson): a lesson whose labelled rows ride ordinary decodes must commit
+// one step whose size and direction are the share-weighted sum of its decodes' gradients, unchanged by unlabelled rows
+// of another mind in the same decodes; a cancelled lesson commits nothing and leaves nothing behind for the next; rows
+// past the lesson refuse their decode. Against the whole reply in one graph it prints what the per-decode gradient
+// stop costs (a measurement, not a gate: the gate is learning, Codex's criteria on #6334).
+static void lesson_rows_decode(const common_params & params, llama_model * model, const std::string & init,
+                               const std::vector<llama_token> & tokens, bool flash, ggml_type cache_type) {
+    const int32_t context = 64, reply = 96;
+    struct run_spec {
+        std::vector<int32_t> shares;   // the reply's labelled rows per decode, in order; they sum to `reply`
+        bool neighbour = false;        // another mind's unlabelled decode row rides every decode
+        bool cancel_first = false;     // a lesson over the first share is cancelled before the real one
+        int64_t declared = 0;          // the lesson's declared rows (0: the reply's)
+    };
+    auto run = [&](const run_spec & spec, int32_t * failed_at = nullptr) {
+        auto cp = common_context_params_to_llama(params);
+        cp.n_ctx = 512;
+        cp.n_batch = cp.n_ubatch = 128;
+        cp.n_seq_max = 2;
+        cp.kv_unified = true;
+        cp.flash_attn_type = flash ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        cp.type_k = cp.type_v = cache_type;
+        llama_context * ctx = llama_init_from_model(model, cp);
+        GGML_ASSERT(ctx);
+        llama_adapter_lora * adapter = llama_adapter_lora_init(model, init.c_str());
+        float scale = 1.0f;
+        GGML_ASSERT(llama_set_adapters_lora(ctx, &adapter, 1, &scale) == 0);
+        llama_opt_params op{};
+        op.param_filter = llama_opt_param_filter_all;
+        op.get_opt_pars = sgd_pars;
+        op.optimizer_type = GGML_OPT_OPTIMIZER_TYPE_SGD;
+        op.adapter = adapter;
+        GGML_ASSERT(llama_opt_init(ctx, model, op));
+        const auto before = adapter_params(adapter);
+        llama_batch batch = llama_opt_batch_init(128);
+        // her held context, served: unlabelled, no lesson open (inference only); the neighbour's too
+        walk_batch_clear(batch);
+        for (int32_t i = 0; i < context; ++i) {
+            walk_batch_add(batch, tokens[i], i, {0}, false);
+        }
+        walk_batch_add(batch, tokens[1000], 0, {1}, true);
+        GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        GGML_ASSERT(adapter_params(adapter) == before);
+        llama_pos neighbour_pos = 1;
+        auto decode_share = [&](int32_t from, int32_t n) {
+            walk_batch_clear(batch);
+            for (int32_t i = 0; i < n; ++i) {
+                const int32_t at = context + from + i;
+                walk_batch_add(batch, tokens[at], at, {0}, false);
+                batch.label[batch.n_tokens - 1] = tokens[at + 1];
+            }
+            if (spec.neighbour) {
+                walk_batch_add(batch, tokens[1000 + neighbour_pos], neighbour_pos, {1}, true);
+                batch.label[batch.n_tokens - 1] = -1;
+                ++neighbour_pos;
+            }
+            const int32_t status = walk_decode(ctx, batch);
+            std::fill(batch.label, batch.label + batch.n_tokens, -1);
+            return status;
+        };
+        if (spec.cancel_first) {
+            GGML_ASSERT(llama_opt_lesson(ctx, reply));
+            GGML_ASSERT(decode_share(0, reply / 2) == 0); // half the lesson: accumulated, not committed
+            GGML_ASSERT(adapter_params(adapter) == before);
+            GGML_ASSERT(llama_opt_lesson(ctx, 0));
+            GGML_ASSERT(adapter_params(adapter) == before);
+            // her sequence back to the context: an attention-only cut; a recurrent part cannot be cut back, so the
+            // hybrid re-serves the context on a fresh sequence instead
+            GGML_ASSERT(llama_memory_seq_rm(llama_get_memory(ctx), 0, -1, -1));
+            walk_batch_clear(batch);
+            for (int32_t i = 0; i < context; ++i) {
+                walk_batch_add(batch, tokens[i], i, {0}, false);
+            }
+            GGML_ASSERT(walk_decode(ctx, batch) == 0);
+        }
+        GGML_ASSERT(llama_opt_lesson(ctx, spec.declared ? spec.declared : reply));
+        GGML_ASSERT(!llama_opt_lesson(ctx, reply)); // one lesson open at a time
+        int32_t from = 0;
+        for (size_t k = 0; k < spec.shares.size(); ++k) {
+            const int32_t status = decode_share(from, spec.shares[k]);
+            if (status != 0) {
+                GGML_ASSERT(failed_at != nullptr);
+                *failed_at = (int32_t) k;
+                break;
+            }
+            if (k + 1 < spec.shares.size()) {
+                GGML_ASSERT(adapter_params(adapter) == before); // only the completing share commits
+            }
+            printf("    share %zu: %d rows, graph %.1f MiB\n", k, spec.shares[k], llama_opt_graph_bytes(ctx) / 1048576.0);
+            from += spec.shares[k];
+        }
+        auto delta = adapter_params(adapter);
+        for (size_t i = 0; i < delta.size(); ++i) {
+            delta[i] -= before[i];
+        }
+        llama_opt_batch_free(batch);
+        llama_free(ctx);
+        llama_adapter_lora_free(adapter);
+        return delta;
+    };
+    printf("lesson rows flash=%d cache=%s:\n", flash, ggml_type_name(cache_type));
+    const auto whole = run({ { reply } });
+    const auto shares = run({ { 40, 40, 16 } });
+    const auto beside = run({ { 40, 40, 16 }, /*neighbour =*/ true });
+    GGML_ASSERT(same_step(compare("three shares with a neighbour's decode vs three shares alone", beside, shares)));
+    GGML_ASSERT(same_step(compare("whole reply after a cancelled lesson vs whole reply", run({ { reply }, false, true }), whole)));
+    compare("three shares (40/40/16) vs the whole reply in one graph (the per-decode gradient stop)", shares, whole);
+    compare("six shares (16 each) vs the whole reply in one graph", run({ { 16, 16, 16, 16, 16, 16 } }), whole);
+    worst_tensors(shares, whole, 3);
+    int32_t failed_at = -1;
+    const auto past = run({ { 40, 40, 16 }, false, false, /*declared =*/ 90 }, &failed_at);
+    GGML_ASSERT(failed_at == 2);
+    GGML_ASSERT(std::all_of(past.begin(), past.end(), [](float d) { return d == 0.0f; })); // nothing committed
+    printf("  rows past the declared lesson refuse their decode and commit nothing: OK\n");
+}
+
 static void sparse_head_decode(const common_params & params, llama_model * model, const std::string & init,
                                const std::vector<llama_token> & tokens) {
     struct result {
@@ -963,6 +1079,15 @@ int main(int argc, char ** argv) {
         } else {
             printf("output adapter: unavailable (model has no independent output.weight tensor)\n");
         }
+        std::remove(init.c_str());
+        llama_model_free(model);
+        llama_backend_free();
+        return 0;
+    }
+
+    if (getenv("WALK_LESSON_ONLY")) {
+        lesson_rows_decode(params, model, init, tokens, false, GGML_TYPE_F32);
+        lesson_rows_decode(params, model, init, tokens, true, GGML_TYPE_Q8_0);
         std::remove(init.c_str());
         llama_model_free(model);
         llama_backend_free();

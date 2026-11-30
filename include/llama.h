@@ -2343,6 +2343,16 @@ extern "C" {
     LLAMA_API bool llama_opt_learn_needs_gradient(const struct llama_context * ctx);
 
 
+    // Continuum (MIND-PARTS §8c): the next labelled rows decoded on this context, in ordinary llama_decode
+    // batches beside any other rows (other sequences, unlabelled prefill, decode), are one lesson of n_labels
+    // rows for the trainable adapter (llama_opt_init): each labelled ubatch adds its gradient weighted by its
+    // share of the lesson, and the ubatch that completes it commits one optimizer step. The gradient stops at
+    // each decode's boundary: earlier rows are read from the cache as they are. n_labels 0 cancels an open
+    // lesson: its partial gradient is dropped and nothing commits. A labelled ubatch past what the lesson
+    // declared fails its decode. false, with llama_opt_failure saying why: no optimizer, a live reply or walk
+    // owns it, or a lesson is already open.
+    LLAMA_API bool llama_opt_lesson(struct llama_context * ctx, int64_t n_labels);
+
     LLAMA_API bool llama_opt_learn(
             struct llama_context * lctx,
             llama_seq_id           seq,
