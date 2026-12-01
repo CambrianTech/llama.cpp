@@ -1,5 +1,6 @@
 // Live-sequence learning: one owner for synchronous calls and resumable serving-loop chunks.
 #include "llama-context.h"
+#include "llama-model.h"
 #include "llama-memory-hybrid.h"
 #include "llama-memory-recurrent.h"
 #include <algorithm>
@@ -66,6 +67,18 @@ bool llama_context::opt_learn_begin(llama_seq_id seq, llama_pos n_cached, const 
         opt_fail("llama_opt_learn: sequence " + std::to_string(seq) + " has a pending recurrent rollback: finish or drop the draft first");
         return false;
     }
+    // the reply's rows, and the served tail it restores, replay the routing she served them with
+    // (llama-lived-routing.h); with capture on, a span she never served is refused by name, never routed afresh
+    if (model.hparams.n_expert > 0 && !lived_routing.capture) {
+        opt_fail("llama_opt_learn: a lesson on a mixture-of-experts base replays the routing she served, and this context "
+            "records none: turn on llama_set_routing_capture before she serves");
+        return false;
+    }
+    if (lived_routing.capture && !pin_lived(seq, n_cached, std::max(n, n_restore))) {
+        opt_fail("llama_opt_learn: sequence " + std::to_string(seq) + " has positions in [" + std::to_string(n_cached) + ", "
+            + std::to_string(n_cached + std::max(n, n_restore)) + ") its serving never routed; a lesson replays only what she lived");
+        return false;
+    }
     // her stable recurrent state at the served prefix, for the restore
     std::vector<uint8_t> snap;
     if (recr != nullptr) {
@@ -73,11 +86,13 @@ bool llama_context::opt_learn_begin(llama_seq_id seq, llama_pos n_cached, const 
         snap.resize(state_seq_get_size(seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
         if (state_seq_get_data(seq, snap.data(), snap.size(), LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) != snap.size()) {
             opt_fail("could not capture the recurrent prefix; live learning was not started");
+            clear_pin();
             return false;
         }
     }
     if (attn != nullptr && !attn->seq_rm(seq, n_cached, -1)) {
         opt_fail("llama_opt_learn: could not drop sequence " + std::to_string(seq) + "'s cells past " + std::to_string(n_cached));
+        clear_pin();
         return false;
     }
     auto state = std::make_unique<opt_live_reply>();
@@ -203,6 +218,7 @@ llama_opt_learn_status llama_context::opt_learn_step() {
         if (!restored) {
             opt_fail("live reply could not restore its served prefix: re-prefill it");
             opt_reply.reset();
+            clear_pin(); // Continuum: the lesson no longer replays her routing
             return LLAMA_OPT_LEARN_FAILED;
         }
     }
@@ -212,6 +228,7 @@ llama_opt_learn_status llama_context::opt_learn_step() {
         cparams.walk_active = false;
         const auto failure = s.failure;
         opt_reply.reset();
+        clear_pin(); // Continuum: the lesson no longer replays her routing
         if (!failure.empty()) {
             opt_fail(failure.c_str());
             return LLAMA_OPT_LEARN_FAILED;
@@ -263,6 +280,7 @@ llama_opt_learn_status llama_context::opt_learn_step() {
         if (s.restoring) {
             opt_fail("live reply restoration failed: re-prefill its sequence");
             opt_reply.reset();
+            clear_pin(); // Continuum: the lesson no longer replays her routing
             return LLAMA_OPT_LEARN_FAILED;
         }
         s.failure = opt_failure.empty() ? "live reply training chunk failed" : opt_failure;
@@ -273,6 +291,7 @@ llama_opt_learn_status llama_context::opt_learn_step() {
     if (s.restoring && s.cursor == end) {
         const auto failure = s.failure;
         opt_reply.reset();
+        clear_pin(); // Continuum: the lesson no longer replays her routing
         if (!failure.empty()) {
             opt_fail(failure.c_str());
             return LLAMA_OPT_LEARN_FAILED;
@@ -341,14 +360,13 @@ bool llama_context::opt_admit_serving_workspace(ggml_backend_buffer_type_t buft,
             ctx.opt_workspace_admission_data);
 }
 
-int llama_context::opt_decode_beside_graph(const llama_batch & batch) {
-    if (!opt_reply || !opt_reply->graph_meta || !opt_workspace_admission || batch.n_tokens <= 0) { return -3; }
-    for (int32_t i = 0; i < batch.n_tokens; ++i) {
-        if (batch.label && batch.label[i] >= 0) { return -3; }
-        const int count = batch.n_seq_id ? batch.n_seq_id[i] : 1;
-        for (int j = 0; j < count; ++j) {
-            if ((batch.seq_id ? batch.seq_id[i][j] : 0) == opt_reply->seq) { return -3; }
-        }
+// Every decode reaches this through decode(const llama_batch_ext &), the one entry llama_decode and llama_process
+// share: since the 11-22 sync the server decodes through llama_process, which skipped the check on llama_decode's
+// compat path, so a neighbour's batch was taken as the reply's retained graph and published no logits.
+int llama_context::opt_decode_beside_graph(const llama_batch_ext & batch) {
+    if (!opt_reply || !opt_reply->graph_meta || !opt_workspace_admission || batch.tokens.empty()) { return -3; }
+    for (const auto & tok : batch.tokens) {
+        if (tok.label >= 0 || tok.seq_ids.count(opt_reply->seq) > 0) { return -3; }
     }
     // Updating shared KV can invalidate tensors retained by the backward graph.
     // Defer without taking the memory owner's queued shifts or copies.
