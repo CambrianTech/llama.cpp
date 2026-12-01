@@ -99,6 +99,8 @@
 #include <string>
 #include <vector>
 
+#include "continuum-kernels-resident.cuh" // Continuum
+
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 #include "ggml-backend-dl.h"
 #include <nvml.h>
@@ -265,6 +267,8 @@ static int ggml_cuda_parse_id(const char * devName) {
 
 static ggml_cuda_device_info ggml_cuda_init() {
     ggml_cuda_device_info info = {};
+
+    ggml_cuda_continuum_kernels_resident(); // Continuum: kernels resident before memory is planned
 
     cudaError_t err = cudaGetDeviceCount(&info.physical_device_count);
     if (err != cudaSuccess) {
