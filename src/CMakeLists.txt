@@ -41,7 +41,6 @@ set(LLAMA_CORE_SOURCES
     llama-kv-cache-persona.cpp
     llama-persona-storage.cpp
     llama-persona-view.cpp
-    llama-sage.cpp
     llama-persona-recurrent-storage.cpp
     llama-memory-train.cpp
     llama-kv-cache-iswa.cpp
@@ -67,6 +66,7 @@ set(LLAMA_CORE_SOURCES
     unicode-data.cpp
     unicode.cpp
 )
+include(sage/sources.cmake)
 
 add_library(llama
             ../include/llama.h

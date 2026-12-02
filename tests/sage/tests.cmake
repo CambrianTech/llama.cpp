@@ -1,0 +1,1 @@
+llama_build_and_test(sage/test-sage.cpp sage/test-state.cpp sage/test-stream.cpp sage/test-intake.cpp sage/test-run_queue.cpp sage/test-workers.cpp sage/test-component.cpp ../src/sage/epoch.cpp ../src/sage/run_queue.cpp ../src/sage/workers.cpp  NAME test-sage  LABEL behavior  LINK Threads::Threads)
