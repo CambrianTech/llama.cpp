@@ -196,6 +196,8 @@ add_library(ggml-base
             ggml-backend.cpp
             ggml-backend-meta.cpp
             ggml-opt.cpp
+            ggml-opt-backend-check.cpp
+            ggml-opt-backend-check.h
             ggml-threading.cpp
             ggml-threading.h
             ggml-quants.c

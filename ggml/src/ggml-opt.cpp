@@ -5,6 +5,7 @@
 #include "ggml-backend.h"
 #include "ggml-impl.h"
 #include "gguf.h"
+#include "ggml-opt-backend-check.h" // Continuum: a learning graph refused, named, when no backend runs an op
 
 #include <algorithm>
 #include <array>
@@ -1777,6 +1778,7 @@ bool ggml_opt_measure_alloc(ggml_opt_context_t opt_ctx, bool backward,
     if (*host_bytes) { add(opt_ctx->ctx_cpu, cpu); }
     ggml_cgraph * graph = opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT ? opt_ctx->gb_opt :
         opt_ctx->build_type == GGML_OPT_BUILD_TYPE_GRAD ? opt_ctx->gb_grad : opt_ctx->gf;
+    if (!ggml_opt_graph_runs(sched, graph, opt_ctx->refusal)) { return false; } // Continuum: ggml-opt-backend-check.h
     ggml_backend_sched_reset(sched);
     ggml_backend_sched_measure_graph_external(sched, graph, graph_sizes, external.data(), owners.data(), external.size());
     ggml_backend_sched_reset(sched);
