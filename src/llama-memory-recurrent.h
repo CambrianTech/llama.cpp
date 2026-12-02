@@ -114,6 +114,7 @@ public:
     bool persona_clear_view(); // zero what the memory reads now, never a parked mind's storage
     size_t persona_storage_bytes() const override;
     bool persona_storage_viewable() const override;
+    llama_paging::cells_policy persona_cells_policy() const override; // Continuum fork
     llama_persona_move persona_reserve_storage(llama_persona_blocks & blocks) const override;
     llama_persona_move persona_attach_storage(llama_persona_blocks & blocks, void * base, size_t bytes) const override;
 

@@ -240,6 +240,11 @@ int32_t llama_persona_storage_attach(llama_context * ctx, llama_persona * person
     return (int32_t) memory->persona_attach_storage(persona->blocks, base, bytes);
 }
 
+int32_t llama_persona_cells_policy(const llama_context * ctx) {
+    const llama_memory_t memory = llama_get_memory(ctx);
+    return memory ? (int32_t) memory->persona_cells_policy() : (int32_t) llama_paging::cells_policy::none;
+}
+
 bool llama_persona_storage_viewable(const llama_context * ctx) {
     const llama_memory_t memory = llama_get_memory(ctx);
     return memory && memory->persona_storage_viewable();

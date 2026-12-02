@@ -15,6 +15,10 @@ void * map_anonymous(size_t bytes) {
     return base == MAP_FAILED ? nullptr : base;
 }
 
+bool commits_on_write() {
+    return true;
+}
+
 void unmap(void * base, size_t bytes) {
     munmap(base, bytes);
 }

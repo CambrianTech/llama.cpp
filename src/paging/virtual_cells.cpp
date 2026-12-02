@@ -2,6 +2,7 @@
 #include "virtual_cells.h"
 
 #include "../llama-memory.h"
+#include "host.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -101,6 +102,8 @@ ggml_backend_buffer_t emplace_cells(llama_memory_bufs & bufs, ggml_context_ptr &
         case cells_outcome::placed:
             break;
         case cells_outcome::device_cannot_wrap:
+            bufs.policy = fold(bufs.policy, cells_policy::physical_device); // the memory allocates on the device as upstream does
+            return nullptr;
         case cells_outcome::nothing_to_place:
             return nullptr;
         case cells_outcome::refused_reservation:
@@ -108,6 +111,7 @@ ggml_backend_buffer_t emplace_cells(llama_memory_bufs & bufs, ggml_context_ptr &
         case cells_outcome::refused_layout:
             throw std::runtime_error(std::string("virtual cells for ") + name + " refused: " + llama_paging::name(outcome));
     }
+    bufs.policy = fold(bufs.policy, host::commits_on_write() ? cells_policy::lazy_host : cells_policy::committed_host);
     ggml_backend_buffer_t placed = buf.get();
     bufs.regions.push_back(std::move(mem)); // declared before `bufs` in llama_memory_bufs: the buffer goes first
     bufs.bufs.emplace_back(std::move(ctx), std::move(buf));

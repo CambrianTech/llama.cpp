@@ -54,6 +54,10 @@ size_t llama_memory_recurrent::persona_storage_bytes() const {
     return persona_by_pointer() ? llama_persona_view::bytes(persona_tensors()) : 0;
 }
 
+llama_paging::cells_policy llama_memory_recurrent::persona_cells_policy() const {
+    return ctxs_bufs.policy;
+}
+
 bool llama_memory_recurrent::persona_storage_viewable() const {
     return persona_storage_bytes() > 0 && llama_persona_view::viewable(persona_tensors());
 }
@@ -110,6 +114,10 @@ size_t llama_memory_hybrid::persona_storage_bytes() const {
         return 0;
     }
     return recr == 0 ? attn : llama_persona_view::after(attn) + recr;
+}
+
+llama_paging::cells_policy llama_memory_hybrid::persona_cells_policy() const {
+    return llama_paging::fold(mem_attn->persona_cells_policy(), mem_recr->persona_cells_policy());
 }
 
 bool llama_memory_hybrid::persona_storage_viewable() const {

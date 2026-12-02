@@ -17,6 +17,10 @@ void * map_anonymous(size_t bytes) {
     return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
 
+bool commits_on_write() {
+    return false;
+}
+
 void unmap(void * base, size_t) {
     VirtualFree(base, 0, MEM_RELEASE);
 }

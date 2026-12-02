@@ -2,6 +2,7 @@
 
 #include "llama.h"
 #include "paging/region.h" // Continuum fork: virtual cells (THE-FORK-ON-SAGE.md lane 1)
+#include "paging/cells_policy.h" // Continuum fork: the allocation policy each memory reports
 #include "llama-graph.h"
 #include "llama-persona-blocks.h"
 
@@ -57,6 +58,7 @@ struct llama_memory_bufs {
     auto begin() const { return bufs.begin(); }
     auto end()   const { return bufs.end();   }
 
+    llama_paging::cells_policy policy = llama_paging::cells_policy::none; // Continuum fork: how its cells were allocated
     std::vector<llama_paging::region> regions; // Continuum fork: virtual cells' regions, declared before `bufs` so each buffer goes first
     std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> bufs;
 
@@ -212,6 +214,7 @@ struct llama_memory_i {
     // file), so her KV is a block of the block layer; 0 bytes / unsupported where the memory has no attention storage
     virtual size_t persona_storage_bytes() const { return 0; }
     virtual bool persona_storage_viewable() const { return false; }
+    virtual llama_paging::cells_policy persona_cells_policy() const { return llama_paging::cells_policy::none; } // Continuum fork
     virtual llama_persona_move persona_reserve_storage(llama_persona_blocks & blocks) const {
         (void) blocks;
         return llama_persona_move::unsupported;

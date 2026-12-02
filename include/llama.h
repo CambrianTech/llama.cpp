@@ -1038,6 +1038,10 @@ extern "C" {
     // gives her storage in the fork's own device memory (VRAM), hers for life and viewed the same way; out_of_memory
     // when it does not fit, and she moves by row copy until room is made.
     LLAMA_API bool    llama_persona_storage_viewable(const struct llama_context * ctx);
+    // Continuum fork (THE-FORK-ON-SAGE.md lane 1): how the context's memories allocated their own cells, the most
+    // committed of them: 0 none, 1 lazy host (committed on write), 2 committed host (charged at reservation), 3 physical
+    // device. The placer charges a stream by this, never by who owns a mind's KV.
+    LLAMA_API int32_t llama_persona_cells_policy(const struct llama_context * ctx);
     LLAMA_API int32_t llama_persona_storage_reserve(struct llama_context * ctx, struct llama_persona * persona);
 
     // Continuum fork (CONTINUUM-ENGINE 4.16; UNIFIED-PAGING slice 2): her record on disk and back, so a restart demotes

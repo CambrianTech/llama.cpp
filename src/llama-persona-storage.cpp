@@ -100,6 +100,10 @@ size_t llama_kv_cache::persona_storage_bytes() const {
 
 // Whether her storage can be memory the caller owns (a mapped file): the KV device wraps host memory. Where it cannot
 // (CUDA), the fork reserves her storage in its own device memory instead, viewed the same way.
+llama_paging::cells_policy llama_kv_cache::persona_cells_policy() const {
+    return ctxs_bufs.policy;
+}
+
 bool llama_kv_cache::persona_storage_viewable() const {
     return persona_storage_bytes() > 0 && llama_persona_view::viewable(persona_tensors());
 }

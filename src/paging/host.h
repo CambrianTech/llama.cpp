@@ -12,6 +12,10 @@ size_t page();
 // host refuses the reservation.
 void * map_anonymous(size_t bytes);
 
+// Whether the host commits an anonymous mapping page by page on first write (POSIX) or charges it in full at
+// reservation (Windows' commit charge).
+bool commits_on_write();
+
 // Return a mapping made by map_anonymous.
 void unmap(void * base, size_t bytes);
 
