@@ -183,6 +183,8 @@ llama_build(${LLAMA_CONTEXT_TEST_SRC})
 
 if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
+    llama_build_and_test(test-llama-sage.cpp ../src/llama-sage.cpp  LABEL behavior  LINK Threads::Threads)
+    target_include_directories(test-llama-sage PRIVATE ${PROJECT_SOURCE_DIR}/src)
     llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-reasoning-budget.cpp  LABEL behavior)
