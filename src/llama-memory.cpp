@@ -1,4 +1,5 @@
 #include "llama-memory.h"
+#include "paging/virtual_cells.h"
 
 #include "llama-ext.h"
 #include "llama-io.h"
@@ -114,6 +115,7 @@ ggml_backend_buffer_ptr llama_memory_bufs::alloc_buf(ggml_context * ctx, ggml_ba
 }
 
 ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_backend_buffer_type_t buft, const char * name) {
+    if (ggml_backend_buffer_t placed = no_alloc ? nullptr : llama_paging::emplace_cells(*this, ctx, buft, name)) { return placed; } // Continuum fork: virtual cells
     ggml_backend_buffer_ptr buf = alloc_buf(ctx.get(), buft, no_alloc, name);
 
     // initialize the buffer to avoid NaNs in the padding

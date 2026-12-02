@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama.h"
+#include "paging/region.h" // Continuum fork: virtual cells (THE-FORK-ON-SAGE.md lane 1)
 #include "llama-graph.h"
 #include "llama-persona-blocks.h"
 
@@ -56,6 +57,7 @@ struct llama_memory_bufs {
     auto begin() const { return bufs.begin(); }
     auto end()   const { return bufs.end();   }
 
+    std::vector<llama_paging::region> regions; // Continuum fork: virtual cells' regions, declared before `bufs` so each buffer goes first
     std::vector<std::pair<ggml_context_ptr, ggml_backend_buffer_ptr>> bufs;
 
     const bool no_alloc;
