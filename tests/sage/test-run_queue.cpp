@@ -20,7 +20,7 @@ void test_run_queue() {
     q.push(mk(urgency::Urgent,  0, 3, log), {1});      // FIFO behind task 1
     q.push(mk(urgency::Urgent,  5, 4, log), {1});      // higher level than 1 and 3
     task t;
-    while (q.pop_top(t)) { t.fn(); }
+    while (q.pop_top(t, kBuckets - 1)) { t.fn(); }
     CHECK((log == std::vector<int>{4, 1, 3, 2, 0}));
     CHECK(q.top() == -1);
 }
@@ -38,4 +38,17 @@ void test_run_queue_promote() {
     CHECK(q.top() == 1);
     q.promote({3}, 2);
     CHECK(q.top() == 1);
+}
+
+// what this catches: a thief limited to low buckets taking a higher one (it must refuse under the lock, not just at its peek).
+void test_run_queue_limit() {
+    std::vector<int> log;
+    run_queue q;
+    q.push(mk(urgency::Content, 0, 0, log), {1});
+    q.push(mk(urgency::Urgent,  0, 1, log), {1});
+    task t;
+    CHECK(!q.pop_top(t, kImportanceLevels - 1));       // the top bucket is Urgent: a Content-only taker gets nothing
+    CHECK(q.pop_top(t, kBuckets - 1)); t.fn();         // an unrestricted taker takes the Urgent one
+    CHECK(q.pop_top(t, kImportanceLevels - 1)); t.fn();// now the Content one is the top and allowed
+    CHECK((log == std::vector<int>{1, 0}));
 }

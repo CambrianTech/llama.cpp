@@ -22,10 +22,12 @@ int run_queue::top() const {
     return bits == 0 ? -1 : 31 - __builtin_clz(bits);
 }
 
-bool run_queue::pop_top(task & out) {
+bool run_queue::pop_top(task & out, unsigned max_bucket) {
     std::lock_guard<std::mutex> lk(m_);
     if (bits_ == 0) { return false; }
-    auto & q = b_[31 - __builtin_clz(bits_)];
+    const unsigned top = 31 - __builtin_clz(bits_);
+    if (top > max_bucket) { return false; }
+    auto & q = b_[top];
     out = std::move(q.front());
     q.pop_front();
     publish_bitmap();

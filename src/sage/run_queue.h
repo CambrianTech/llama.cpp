@@ -26,7 +26,9 @@ class run_queue {
 public:
     void push(task t, frame_no now);
     int  top() const;                 // highest non-empty bucket, or -1: one atomic load, no lock
-    bool pop_top(task & out);         // takes the front of the highest non-empty bucket; false if empty
+    // Takes the front of the highest non-empty bucket if it is <= max_bucket (checked under the lock, so a thief that
+    // may only take low buckets never takes a high one that arrived after it peeked); false otherwise.
+    bool pop_top(task & out, unsigned max_bucket);
     // The quantum's aging: a task waiting more than `after` frames in a bucket moves up one bucket. Per frame, not per pick.
     void promote(frame_no now, uint64_t after);
     void clear();

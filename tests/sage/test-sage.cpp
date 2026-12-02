@@ -9,7 +9,9 @@ int main() {
     test_intake();
     test_run_queue();
     test_run_queue_promote();
+    test_run_queue_limit();
     test_workers();
+    test_classes();
     test_component();
     printf("test-sage: ok\n");
     return 0;
