@@ -11,6 +11,7 @@ int main() {
     test_run_queue_promote();
     test_run_queue_limit();
     test_run_queue_qos_first();
+    test_run_queue_promote_within_class();
     test_workers();
     test_classes();
     test_component();

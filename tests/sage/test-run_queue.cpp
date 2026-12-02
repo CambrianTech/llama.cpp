@@ -67,3 +67,14 @@ void test_run_queue_qos_first() {
     while (q.pop_top(t, kBuckets - 1)) { t.fn(); }
     CHECK((log == std::vector<int>{2, 1, 0, 3}));   // Interactive, Work, Utility, Background
 }
+
+// what this catches: promotion carrying a task out of its class (a task at the top bucket of Utility must stay there).
+void test_run_queue_promote_within_class() {
+    std::vector<int> log;
+    run_queue q;
+    q.push(mk(qos::Utility, urgency::Urgent, 100, 0, log), {0});     // the top bucket of Utility
+    const int top_of_utility = q.top();
+    CHECK(top_of_utility == (int) (kEfficiencyBuckets - 1));
+    for (uint64_t f = 10; f < 200; f += 10) { q.promote({f}, 1); }
+    CHECK(q.top() == top_of_utility);
+}

@@ -22,9 +22,10 @@ struct need {
 constexpr unsigned kImportanceLevels = 4;
 constexpr unsigned kUrgencies        = 3;
 constexpr unsigned kQosClasses       = 4;
-constexpr unsigned kBuckets          = kQosClasses * kUrgencies * kImportanceLevels;   // 48; fits a uint64 bitmap
+constexpr unsigned kBucketsPerClass  = kUrgencies * kImportanceLevels;
+constexpr unsigned kBuckets          = kQosClasses * kBucketsPerClass;   // 48; fits a uint64 bitmap
 // Buckets below this are Utility and Background: the work an efficiency core may take from another worker's queue.
-constexpr unsigned kEfficiencyBuckets = 2 * kUrgencies * kImportanceLevels;
+constexpr unsigned kEfficiencyBuckets = 2 * kBucketsPerClass;
 
 struct priority {
     qos      cls        = qos::Work;

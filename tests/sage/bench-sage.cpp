@@ -27,7 +27,8 @@ struct alignas(64) per_worker { uint64_t tasks = 0, wall = 0, cpu = 0; };   // w
 }
 
 static double run(size_t threads, size_t chains, int total, bool print_workers) {
-    workers w({threads, 0}, 8);
+    // Bounds that never fire: this measures dispatch, not the owed guarantee.
+    workers w({threads, 0}, 8, class_bounds{~uint64_t(0), ~uint64_t(0), ~uint64_t(0)});
     std::vector<per_worker> pw(threads);
     // No shared counter per task: each chain owns its remaining count and only a chain's end touches shared state,
     // so the benchmark itself adds no cross-worker cache traffic.

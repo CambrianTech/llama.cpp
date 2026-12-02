@@ -37,6 +37,7 @@ bool run_queue::pop_top(task & out, unsigned max_bucket) {
 void run_queue::promote(frame_no now, uint64_t after) {
     std::lock_guard<std::mutex> lk(m_);
     for (unsigned b = kBuckets - 1; b-- > 0;) {   // top-1 down to 0
+        if ((b + 1) % kBucketsPerClass == 0) { continue; }   // the top bucket of a class: nowhere to go within it
         auto & q = b_[b];
         // now > since guards a task stamped by a submit that raced this advance
         while (!q.empty() && now.v > q.front().since && now.v - q.front().since > after) {
@@ -47,6 +48,27 @@ void run_queue::promote(frame_no now, uint64_t after) {
         }
     }
     publish_bitmap();
+}
+
+bool run_queue::pop_class(qos c, task & out) {
+    const uint64_t mask = ((uint64_t(1) << kBucketsPerClass) - 1) << ((unsigned) c * kBucketsPerClass);
+    std::lock_guard<std::mutex> lk(m_);
+    const uint64_t bits = bits_ & mask;
+    if (bits == 0) { return false; }
+    auto & q = b_[63 - __builtin_clzll(bits)];
+    out = std::move(q.front());
+    q.pop_front();
+    publish_bitmap();
+    return true;
+}
+
+uint64_t run_queue::oldest(qos c) {
+    uint64_t o = ~uint64_t(0);
+    std::lock_guard<std::mutex> lk(m_);
+    for (unsigned b = (unsigned) c * kBucketsPerClass; b < ((unsigned) c + 1) * kBucketsPerClass; b++) {
+        for (const task & t : b_[b]) { if (t.p.enqueued.v < o) { o = t.p.enqueued.v; } }
+    }
+    return o;
 }
 
 void run_queue::clear() {

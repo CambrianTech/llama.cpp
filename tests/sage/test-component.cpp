@@ -2,6 +2,7 @@
 #include "../../src/sage/sage.h"
 #include "check.h"
 #include "sections.h"
+#include "bounds.h"
 #include "gate.h"
 
 #include <thread>
@@ -27,7 +28,7 @@ struct counter : component<int> {
 // what this catches: two handles of one component overlapping (state corruption), lost inputs, and one producer's
 // order broken, with many workers and several producers racing the handler's rescheduling.
 void test_component() {
-    workers w({4, 0}, 8);
+    workers w({4, 0}, 8, kNoBound);
     latch l(P * N);
     auto c = std::make_shared<counter>(8, l);
     c->start(w);

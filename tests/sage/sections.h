@@ -7,6 +7,7 @@ void test_run_queue();
 void test_run_queue_promote();
 void test_run_queue_limit();
 void test_run_queue_qos_first();
+void test_run_queue_promote_within_class();
 void test_classes();
 void test_workers();
 void test_component();

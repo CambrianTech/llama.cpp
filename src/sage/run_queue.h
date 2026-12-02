@@ -29,8 +29,13 @@ public:
     // Takes the front of the highest non-empty bucket if it is <= max_bucket (checked under the lock, so a thief that
     // may only take low buckets never takes a high one that arrived after it peeked); false otherwise.
     bool pop_top(task & out, unsigned max_bucket);
-    // The quantum's aging: a task waiting more than `after` frames in a bucket moves up one bucket. Per frame, not per pick.
+    // The quantum's aging: a task waiting more than `after` frames in a bucket moves up one bucket WITHIN ITS CLASS (an OS
+    // boost never moves a task into another scheduling class; cross-class starvation is the owed guarantee, workers.h).
     void promote(frame_no now, uint64_t after);
+    // Takes the front of the highest non-empty bucket of one class; false if the class has none.
+    bool pop_class(qos c, task & out);
+    // The oldest enqueue frame among the class's queued tasks (~0 if none): a scan, run once per frame by the owner.
+    uint64_t oldest(qos c);
     void clear();
 
 private:
