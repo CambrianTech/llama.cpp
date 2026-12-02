@@ -92,6 +92,8 @@ public:
     llama_persona_move persona_prepare(llama_persona_blocks & blocks) const override;
     uint64_t persona_layout() const { return persona_layout_id; }
     llama_persona_move persona_check_save(llama_seq_id seq_id, llama_persona_blocks & out) const override;
+    llama_device_access persona_save_access(llama_seq_id seq_id, const llama_persona_blocks & out) const override;
+    llama_device_access persona_load_access(const llama_persona_blocks & in) const override;
     llama_persona_move persona_check_load(llama_seq_id seq_id, uint32_t stream, const llama_persona_blocks & in,
                                           llama_persona_slot & slot) const override;
     void persona_commit_save(llama_seq_id seq_id, llama_persona_blocks & out) override;

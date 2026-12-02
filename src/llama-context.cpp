@@ -968,6 +968,7 @@ void llama_context::synchronize() {
 
     ggml_backend_sched_synchronize(sched.get());
     routing_settle(); // Continuum: the routing copied after compute lands in her table
+    fences.synchronized(); // Continuum: every generation landed
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -1912,6 +1913,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         //LLAMA_LOG_INFO("graph set inputs time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
     }
 
+    fences.touching(ubatch.seq_id_unq, ubatch.n_seqs_unq); // Continuum: this graph uses only its ubatch's sequences
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
@@ -3193,6 +3195,7 @@ ggml_status llama_context::graph_compute(
     if (status != GGML_STATUS_SUCCESS) {
         LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
     }
+    fences.submitted(sched.get()); // Continuum: its generation, for any CPU access that must wait on it
 
     // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "llama.h"
+#include "llama-device-fences.h"
 #include "llama-graph.h"
 #include "llama-persona-blocks.h"
 
@@ -197,6 +198,17 @@ struct llama_memory_i {
     virtual llama_persona_move persona_check_save(llama_seq_id seq_id, llama_persona_blocks & out) const {
         (void) seq_id; (void) out;
         return llama_persona_move::unsupported;
+    }
+    // Continuum (llama-device-fences.h): what a save or load of these blocks does to device bytes from the CPU, asked
+    // before the move so the one owner of device waits decides; a pointer move does none. A memory without persona
+    // moves refuses them before touching anything, so it does none.
+    virtual llama_device_access persona_save_access(llama_seq_id seq_id, const llama_persona_blocks & out) const {
+        (void) seq_id; (void) out;
+        return llama_device_access::none;
+    }
+    virtual llama_device_access persona_load_access(const llama_persona_blocks & in) const {
+        (void) in;
+        return llama_device_access::none;
     }
     virtual llama_persona_move persona_check_load(llama_seq_id seq_id, uint32_t stream, const llama_persona_blocks & in,
                                                   llama_persona_slot & slot) const {

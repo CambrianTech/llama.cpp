@@ -23,6 +23,7 @@ set(LLAMA_CORE_SOURCES
     llama-graph-slots.cpp
     llama-adapter-seq.cpp
     llama-output-ring.cpp
+    llama-device-fences.cpp
     llama-context-opt-measure.cpp
     llama-context-learn.cpp
     llama-context-learn-tiles.cpp

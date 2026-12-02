@@ -276,3 +276,17 @@ std::vector<llama_memory_cells> llama_kv_cache::cell_usage() const {
     }
     return out;
 }
+
+// A move by pointer only flips what the stream views (no byte touched); carrying rows decoded before she was attached
+// reads them, and a move by bytes reads (save) or writes (load) the stream's memory.
+llama_device_access llama_kv_cache::persona_save_access(llama_seq_id seq_id, const llama_persona_blocks & out) const {
+    (void) seq_id;
+    if (persona_by_pointer() && out.kv.storage.held() && persona_viewed == &out.kv.storage) {
+        return llama_device_access::none;
+    }
+    return llama_device_access::reads;
+}
+
+llama_device_access llama_kv_cache::persona_load_access(const llama_persona_blocks & in) const {
+    return persona_by_pointer() && in.kv.storage.held() ? llama_device_access::none : llama_device_access::writes;
+}

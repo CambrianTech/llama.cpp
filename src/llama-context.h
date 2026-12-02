@@ -11,6 +11,7 @@
 #include "llama-lived-routing.h"
 #include "llama-graph-slots.h"
 #include "llama-output-ring.h"
+#include "llama-device-fences.h"
 
 #include "ggml-cpp.h"
 #include "ggml-opt.h"
@@ -264,6 +265,7 @@ struct llama_context {
     uint32_t seq_adapters_max_nodes() const;
     llama_adapter_seq_sets seq_adapters;
     bool set_output_ring(bool on);       // Continuum: each decode's outputs readable by ticket (llama-output-ring.cpp)
+    const llama_device_fences & device_fences() const { return fences; } // Continuum: its receipts (waits, skips)
     int64_t output_ticket() const;
     float * ticket_logits(int64_t ticket, int32_t j);
     llama_lived_routing lived_routing;
@@ -584,6 +586,7 @@ private:
     // Continuum: the minds' decode schedulers, swapped in for a step (llama-graph-slots.cpp)
     llama_graph_slots graph_slots;
     llama_output_ring output_ring; // Continuum (llama-output-ring.cpp)
+    llama_device_fences fences { 8 }; // Continuum: the one owner of waiting on the device (llama-device-fences.cpp)
     void output_ring_swap();
     void output_ring_record();
     void graph_slot_swap(llama_graph_slot & slot);

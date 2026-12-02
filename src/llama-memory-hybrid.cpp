@@ -232,6 +232,14 @@ llama_persona_move llama_memory_hybrid::persona_check_load(llama_seq_id seq_id, 
     return attn != llama_persona_move::done ? attn : mem_recr->persona_check_load(seq_id, stream, in, slot);
 }
 
+llama_device_access llama_memory_hybrid::persona_save_access(llama_seq_id seq_id, const llama_persona_blocks & out) const {
+    return llama_device_access_max(mem_attn->persona_save_access(seq_id, out), mem_recr->persona_save_access(seq_id, out));
+}
+
+llama_device_access llama_memory_hybrid::persona_load_access(const llama_persona_blocks & in) const {
+    return llama_device_access_max(mem_attn->persona_load_access(in), mem_recr->persona_load_access(in));
+}
+
 void llama_memory_hybrid::persona_commit_save(llama_seq_id seq_id, llama_persona_blocks & out) {
     mem_attn->persona_commit_save(seq_id, out);
     mem_recr->persona_commit_save(seq_id, out);

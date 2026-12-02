@@ -1721,3 +1721,20 @@ const char * llama_memory_recurrent::training_error(const llama_batch & batch, b
 std::vector<llama_memory_cells> llama_memory_recurrent::cell_usage() const {
     return { { "", used, (uint32_t) cells.size() } };
 }
+
+// As the attention cache: a viewed storage moves by pointer; otherwise her rows, when she has state, are read (save)
+// or written (load) by the CPU.
+llama_device_access llama_memory_recurrent::persona_save_access(llama_seq_id seq_id, const llama_persona_blocks & out) const {
+    const bool has_state = seq_id >= 0 && (uint32_t) seq_id < size && cells[seq_id].tail >= 0;
+    if (!has_state || (persona_by_pointer() && out.rs.storage.held() && persona_viewed == &out.rs.storage)) {
+        return llama_device_access::none;
+    }
+    return llama_device_access::reads;
+}
+
+llama_device_access llama_memory_recurrent::persona_load_access(const llama_persona_blocks & in) const {
+    if (!in.rs.has_state || (persona_by_pointer() && in.rs.storage.held())) {
+        return llama_device_access::none;
+    }
+    return llama_device_access::writes;
+}

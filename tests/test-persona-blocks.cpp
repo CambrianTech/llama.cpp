@@ -348,6 +348,8 @@ int main(int argc, char ** argv) {
         }
         fprintf(stderr, "core: depth %d, %d moves, %.3f ms per switch (save + bind), by pointer: %s\n", core_depth, moves,
                 moved_us / 1e3 / 2.0, a.kv.storage.held() && b.kv.storage.held() ? "yes (attached)" : "no");
+        fprintf(stderr, "core: device waits %llu, skipped %llu (llama-device-fences)\n", (unsigned long long) f.ctx->device_fences().waits(),
+                (unsigned long long) f.ctx->device_fences().skips());
         return 0;
     }
 
