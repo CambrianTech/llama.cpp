@@ -1,4 +1,5 @@
 #include "run_queue.h"
+#include "host/bits.h"
 
 namespace llama_sage {
 
@@ -19,13 +20,13 @@ void run_queue::push(task t, frame_no now) {
 
 int run_queue::top() const {
     const uint64_t bits = bitmap_.load(std::memory_order_seq_cst);
-    return bits == 0 ? -1 : 63 - __builtin_clzll(bits);
+    return bits == 0 ? -1 : host::highest_bit(bits);
 }
 
 bool run_queue::pop_top(task & out, unsigned max_bucket) {
     std::lock_guard<std::mutex> lk(m_);
     if (bits_ == 0) { return false; }
-    const unsigned top = 63 - __builtin_clzll(bits_);
+    const unsigned top = host::highest_bit(bits_);
     if (top > max_bucket) { return false; }
     auto & q = b_[top];
     out = std::move(q.front());
@@ -55,7 +56,7 @@ bool run_queue::pop_class(qos c, task & out) {
     std::lock_guard<std::mutex> lk(m_);
     const uint64_t bits = bits_ & mask;
     if (bits == 0) { return false; }
-    auto & q = b_[63 - __builtin_clzll(bits)];
+    auto & q = b_[host::highest_bit(bits)];
     out = std::move(q.front());
     q.pop_front();
     publish_bitmap();
