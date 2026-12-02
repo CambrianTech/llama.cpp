@@ -4,6 +4,8 @@
 // engine, and the fork's workers must place work on them like an OS scheduler.
 #pragma once
 
+#include "../qos.h"
+
 #include <cstddef>
 
 namespace llama_sage {
@@ -14,13 +16,10 @@ struct core_classes {
     size_t efficiency  = 0;
 };
 
-// The thread quality of service a task's urgency asks for.
-enum class qos { interactive, initiated, utility };
-
 namespace host {
 
 core_classes read_core_classes();   // the owner calls it ONCE and passes the result to the worker set
-void         set_thread_qos(qos q); // the calling thread
+void         set_thread_qos(qos q); // the calling thread, at the OS's class for this qos
 
 } // namespace host
 } // namespace llama_sage

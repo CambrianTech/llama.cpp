@@ -36,6 +36,7 @@ public:
 
     virtual void rest() {}                              // give back what it holds; its next input wakes it
     virtual need need_now() const { return need{}; }    // its own urgency; `waiting` is the engine's fact
+    virtual qos  qos_class() const { return qos::Work; }   // its class floor (Rust `Component::QOS`)
 
 protected:
     virtual void handle(Input in, ctx & c) = 0;
@@ -47,7 +48,7 @@ private:
     }
     void schedule() {
         const need n = need_now();
-        priority p{n.urg, (uint32_t) std::min<size_t>(intake_.size(), 0xffffffffu), pool_->frame()};
+        priority p{qos_class(), n.urg, (uint32_t) std::min<size_t>(intake_.size(), 0xffffffffu), pool_->frame()};
         auto self = this->shared_from_this();
         const size_t hint = (size_t)(reinterpret_cast<uintptr_t>(this) >> 6);   // a stable home queue per component
         if (!pool_->submit(p, [self] { self->run_one(); }, hint)) { scheduled_.store(false, std::memory_order_release); }

@@ -7,9 +7,6 @@ namespace {
 thread_local const workers * tls_pool = nullptr;
 thread_local size_t          tls_self = workers::local;
 
-qos qos_for(urgency u) {
-    return u == urgency::Urgent ? qos::interactive : u == urgency::Want ? qos::initiated : qos::utility;
-}
 }
 
 size_t workers::this_worker() { return tls_self; }
@@ -21,12 +18,12 @@ core_classes workers::sized(core_classes host, size_t reserve) {
     return c;
 }
 
-core_class workers::class_for(urgency u, bool has_efficiency) {
-    return (u == urgency::Content && has_efficiency) ? core_class::efficiency : core_class::performance;
+core_class workers::class_for(qos c, bool has_efficiency) {
+    return (c <= qos::Utility && has_efficiency) ? core_class::efficiency : core_class::performance;
 }
 
 bool workers::may_take(core_class c, unsigned bucket, bool own_queue) {
-    return c == core_class::performance || own_queue || bucket < kImportanceLevels;   // buckets below it are Content
+    return c == core_class::performance || own_queue || bucket < kEfficiencyBuckets;   // buckets below it are Utility and Background
 }
 
 workers::workers(core_classes layout, uint64_t promote_after_frames)
@@ -70,7 +67,7 @@ void workers::wake_one(size_t near, unsigned bucket) {
 
 bool workers::submit(priority p, std::function<void()> fn, size_t hint) {
     if (stopping_.load(std::memory_order_seq_cst)) { return false; }
-    const size_t q = queue_for(class_for(p.urg, slots_.size() > performance_), hint);
+    const size_t q = queue_for(class_for(p.cls, slots_.size() > performance_), hint);
     p.enqueued = frame();
     const unsigned bucket = p.bucket();
     slots_[q]->q.push(task{p, std::move(fn), 0}, p.enqueued);
@@ -79,8 +76,9 @@ bool workers::submit(priority p, std::function<void()> fn, size_t hint) {
 }
 
 // Highest bucket among the queues this worker may take from (own first on ties): O(threads) atomic loads, then one
-// victim's lock. The limit is re-checked under the victim's lock.
-bool workers::take(size_t self, task & out) {
+// victim's lock; the limit is re-checked under the lock. (Own-queue-first was measured: about 8% more throughput at 8
+// workers, but a high-priority task behind a busy worker would then wait for an idle thief; strict priority kept.)
+bool workers::take(size_t self, task & out, bool & stolen) {
     const core_class cls = slots_[self]->cls;
     for (;;) {
         int best = -1; size_t bq = 0;
@@ -90,31 +88,41 @@ bool workers::take(size_t self, task & out) {
             if (t > best && may_take(cls, (unsigned) t, q == self)) { best = t; bq = q; }
         }
         if (best < 0) { return false; }
-        const unsigned limit = may_take(cls, kBuckets - 1, bq == self) ? kBuckets - 1 : kImportanceLevels - 1;
-        if (slots_[bq]->q.pop_top(out, limit)) { return true; }   // lost a race to another taker: look again
+        const unsigned limit = may_take(cls, kBuckets - 1, bq == self) ? kBuckets - 1 : kEfficiencyBuckets - 1;
+        if (slots_[bq]->q.pop_top(out, limit)) { stolen = bq != self; return true; }   // lost a race to another taker: look again
     }
 }
 
 void workers::loop(size_t self) {
     tls_pool = this; tls_self = self;
     parker & pk = slots_[self]->pk;
-    qos cur = slots_[self]->cls == core_class::performance ? qos::initiated : qos::utility;
+    qos cur = slots_[self]->cls == core_class::performance ? qos::Work : qos::Utility;
     host::set_thread_qos(cur);
+    slot & me = *slots_[self];
+    bool stolen = false;
     task t;
     auto run = [&] {
-        const qos want = qos_for(t.p.urg);
+        const qos want = t.p.cls;
         if (want != cur) { host::set_thread_qos(want); cur = want; }   // a syscall only when the task's class differs
+        me.runs.fetch_add(1, std::memory_order_relaxed);
+        if (stolen) { me.steals.fetch_add(1, std::memory_order_relaxed); }
         t.fn();                                                         // no lock held while it runs
         t = task{};
     };
     for (;;) {
         if (stopping_.load(std::memory_order_seq_cst)) { return; }
-        if (take(self, t)) { run(); continue; }
+        if (take(self, t, stolen)) { run(); continue; }
         const uint64_t token = pk.prepare();
         if (stopping_.load(std::memory_order_seq_cst)) { pk.cancel(); return; }
-        if (take(self, t)) { pk.cancel(); run(); continue; }
+        if (take(self, t, stolen)) { pk.cancel(); run(); continue; }
+        me.parks.fetch_add(1, std::memory_order_relaxed);
         pk.commit(token);   // parks until a submit or stop wakes this worker; no timeout
     }
+}
+
+workers::worker_stats workers::stats(size_t w) const {
+    const slot & s = *slots_[w];
+    return { s.runs.load(std::memory_order_relaxed), s.steals.load(std::memory_order_relaxed), s.parks.load(std::memory_order_relaxed) };
 }
 
 void workers::stop() {

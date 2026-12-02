@@ -24,9 +24,10 @@ core_classes read_core_classes() {
 
 void set_thread_qos(qos q) {
     switch (q) {
-        case qos::interactive: pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); break;
-        case qos::initiated:   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);   break;
-        case qos::utility:     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);          break;
+        case qos::Interactive: pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); break;
+        case qos::Work:        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);   break;
+        case qos::Utility:     pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);          break;
+        case qos::Background:  pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);       break;
     }
 }
 

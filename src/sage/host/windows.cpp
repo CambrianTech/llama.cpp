@@ -42,7 +42,7 @@ void set_thread_qos(qos q) {
     THREAD_POWER_THROTTLING_STATE s = {};
     s.Version     = THREAD_POWER_THROTTLING_CURRENT_VERSION;
     s.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
-    s.StateMask   = q == qos::utility ? THREAD_POWER_THROTTLING_EXECUTION_SPEED : 0;   // utility = EcoQoS, others off
+    s.StateMask   = (q == qos::Utility || q == qos::Background) ? THREAD_POWER_THROTTLING_EXECUTION_SPEED : 0;   // low classes = EcoQoS
     SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &s, sizeof(s));
 }
 

@@ -14,13 +14,13 @@ using namespace llama_sage;
 static void priority_order() {
     workers w({1, 0}, ~uint64_t(0));
     gate g; std::mutex om; std::vector<int> order;
-    w.submit({urgency::Urgent, 0, w.frame()}, [&] { g.arrive(); g.wait(); });
+    w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, [&] { g.arrive(); g.wait(); });
     CHECK(g.wait_arrived(1));
     latch l(3);
     auto rec = [&](int id) { return [&, id] { { std::lock_guard<std::mutex> lk(om); order.push_back(id); } l.down(); }; };
-    w.submit({urgency::Content, 9, w.frame()}, rec(0));
-    w.submit({urgency::Urgent,  1, w.frame()}, rec(2));
-    w.submit({urgency::Want,    5, w.frame()}, rec(1));
+    w.submit({qos::Utility, urgency::Content, 9, w.frame()}, rec(0));
+    w.submit({qos::Work, urgency::Urgent,  1, w.frame()}, rec(2));
+    w.submit({qos::Work, urgency::Want,    5, w.frame()}, rec(1));
     g.release();
     CHECK(l.wait());
     CHECK((order == std::vector<int>{2, 1, 0}));
@@ -33,7 +33,7 @@ static void stealing_keeps_workers_busy() {
     workers w({(size_t) N, 0}, ~uint64_t(0));
     gate g; latch l(N);
     for (int i = 0; i < N; i++) {
-        w.submit({urgency::Want, 0, w.frame()}, [&] { g.arrive(); g.wait(); l.down(); }, /*hint=*/0);
+        w.submit({qos::Work, urgency::Want, 0, w.frame()}, [&] { g.arrive(); g.wait(); l.down(); }, /*hint=*/0);
     }
     CHECK(g.wait_arrived(N));       // only possible if every worker took one
     g.release();
@@ -50,21 +50,21 @@ static int run_aging(uint64_t promote_after, int iterations) {
         const int i = iter.fetch_add(1);
         w.advance_frame();
         if (low_ran_at.load() >= 0 || i >= iterations) { done.down(); return; }
-        w.submit({urgency::Urgent, 0, w.frame()}, high);
+        w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, high);
     };
     gate hold;
-    w.submit({urgency::Urgent, 0, w.frame()}, [&] { hold.arrive(); hold.wait(); });   // queue both before either runs
+    w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, [&] { hold.arrive(); hold.wait(); });   // queue both before either runs
     CHECK(hold.wait_arrived(1));
-    w.submit({urgency::Content, 0, w.frame()}, [&] { low_ran_at = iter.load(); });
-    w.submit({urgency::Urgent, 0, w.frame()}, high);
+    w.submit({qos::Utility, urgency::Content, 0, w.frame()}, [&] { low_ran_at = iter.load(); });
+    w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, high);
     hold.release();
     CHECK(done.wait());
     w.stop();
     return low_ran_at.load();
 }
 static void aging_prevents_starvation() {
-    const int r = run_aging(1, 1000);                         // 8 buckets up at >1 frame each: runs within ~20 frames
-    CHECK(r >= 0 && r < 40);
+    const int r = run_aging(1, 1000);                         // 20 buckets up (Utility to Work Urgent) at >1 frame each
+    CHECK(r >= 0 && r < 100);
     CHECK(run_aging(~uint64_t(0), 300) >= 300);               // control: without promotion it runs only after the load ends
 }
 
@@ -74,12 +74,12 @@ static void stop_joins_cleanly() {
     {
         workers w({4, 0}, 1);
         gate g;
-        w.submit({urgency::Want, 0, w.frame()}, [&] { g.arrive(); g.wait(); ran++; });
+        w.submit({qos::Work, urgency::Want, 0, w.frame()}, [&] { g.arrive(); g.wait(); ran++; });
         CHECK(g.wait_arrived(1));
         std::thread rel([&] { g.release(); });
         w.stop();                                             // finishes the running task, joins all
         rel.join();
-        CHECK(!w.submit({urgency::Want, 0, w.frame()}, [&] { ran += 100; }));   // refused after stop
+        CHECK(!w.submit({qos::Work, urgency::Want, 0, w.frame()}, [&] { ran += 100; }));   // refused after stop
         w.stop();                                             // idempotent
     }
     CHECK(ran.load() == 1);
@@ -92,7 +92,7 @@ static void no_lost_wakeups() {
     workers w({4, 0}, ~uint64_t(0));
     for (int i = 0; i < 20000; i++) {
         latch l(1);
-        w.submit({urgency::Want, 0, w.frame()}, [&] { l.down(); });
+        w.submit({qos::Work, urgency::Want, 0, w.frame()}, [&] { l.down(); });
         CHECK(l.wait());
     }
 }

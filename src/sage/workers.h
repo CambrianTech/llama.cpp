@@ -3,10 +3,10 @@
 // reusable directly: Rust runs components as tokio tasks and cannot see core classes; the fork's components run inside
 // ggml and Metal callbacks on plain threads and must be placed on the right cores, like an OS scheduler does.
 //
-// Workers are sized per class from host facts the owner read once (host/host.h). A task's urgency picks its class:
-// Urgent and Want land on performance workers' queues, Content on efficiency workers' (performance when the host has
-// one class). Per-worker run queues of priority buckets (run_queue.h); a worker takes the highest bucket among the
-// queues it may take from: performance workers anything, efficiency workers their own queue and foreign Content
+// Workers are sized per class from host facts the owner read once (host/host.h). A task's qos picks its class:
+// Interactive and Work land on performance workers' queues, Utility and Background on efficiency workers' (performance
+// when the host has one class). Per-worker run queues of priority buckets (run_queue.h); a worker takes the highest bucket among the
+// queues it may take from: performance workers anything, efficiency workers their own queue and foreign Utility/Background
 // buckets only, so an efficiency core never runs urgent work another core is waiting for. Parking is per worker
 // (parker.h). No preemption of a running task. No sleeps or polls.
 #pragma once
@@ -35,9 +35,9 @@ public:
     // comes out of the performance class, leaving at least one worker.
     static core_classes sized(core_classes host, size_t reserve);
 
-    // Which class a task of this urgency runs on, and whether a worker of `c` may take a task from a bucket
+    // Which core class a task of this qos runs on, and whether a worker of `c` may take a task from a bucket
     // (`own_queue`: it is the worker's own queue). Pure: the routing and stealing rules, testable with no threads.
-    static core_class class_for(urgency u, bool has_efficiency);
+    static core_class class_for(qos c, bool has_efficiency);
     static bool       may_take(core_class c, unsigned bucket, bool own_queue);
 
     // At least one performance worker. promote_after_frames: a task waiting more than this many frames in a bucket
@@ -56,15 +56,21 @@ public:
     frame_no      advance_frame();   // the quantum: bump the frame, run hooks, promote waiting tasks
     size_t        size() const { return slots_.size(); }
     core_class    class_of(size_t worker) const { return slots_[worker]->cls; }
+    // Per-worker counters, for measurement: tasks run, tasks taken from another worker's queue, times parked.
+    struct worker_stats { uint64_t runs = 0, steals = 0, parks = 0; };
+    worker_stats  stats(size_t worker) const;
     static size_t this_worker();     // the calling thread's worker index, or `local` if it is not a worker
 
     // Finishes running tasks, drops queued ones, joins every thread. Idempotent.
     void stop();
 
 private:
-    struct slot { core_class cls; run_queue q; parker pk; std::thread th; };
+    struct alignas(64) slot {
+        core_class cls; run_queue q; parker pk; std::thread th;
+        std::atomic<uint64_t> runs{0}, steals{0}, parks{0};   // written by this worker only, read by stats()
+    };
     void loop(size_t self);
-    bool take(size_t self, task & out);
+    bool take(size_t self, task & out, bool & stolen);
     void wake_one(size_t near, unsigned bucket);
     size_t queue_for(core_class c, size_t hint);
 

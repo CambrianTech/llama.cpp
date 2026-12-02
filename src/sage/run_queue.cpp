@@ -3,8 +3,8 @@
 namespace llama_sage {
 
 void run_queue::publish_bitmap() {
-    uint32_t bits = 0;
-    for (unsigned i = 0; i < kBuckets; i++) { if (!b_[i].empty()) { bits |= 1u << i; } }
+    uint64_t bits = 0;
+    for (unsigned i = 0; i < kBuckets; i++) { if (!b_[i].empty()) { bits |= uint64_t(1) << i; } }
     bits_ = bits;
     bitmap_.store(bits, std::memory_order_seq_cst);   // seq_cst: pairs with the parker's Dekker (parker.h)
 }
@@ -18,14 +18,14 @@ void run_queue::push(task t, frame_no now) {
 }
 
 int run_queue::top() const {
-    const uint32_t bits = bitmap_.load(std::memory_order_seq_cst);
-    return bits == 0 ? -1 : 31 - __builtin_clz(bits);
+    const uint64_t bits = bitmap_.load(std::memory_order_seq_cst);
+    return bits == 0 ? -1 : 63 - __builtin_clzll(bits);
 }
 
 bool run_queue::pop_top(task & out, unsigned max_bucket) {
     std::lock_guard<std::mutex> lk(m_);
     if (bits_ == 0) { return false; }
-    const unsigned top = 31 - __builtin_clz(bits_);
+    const unsigned top = 63 - __builtin_clzll(bits_);
     if (top > max_bucket) { return false; }
     auto & q = b_[top];
     out = std::move(q.front());

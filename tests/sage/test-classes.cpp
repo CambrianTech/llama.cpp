@@ -14,15 +14,16 @@ static void rules() {
     CHECK(workers::sized(m5, 99).performance == 1);                       // never zero
     CHECK(workers::sized({0, 0}, 0).performance == 1);
 
-    CHECK(workers::class_for(urgency::Urgent,  true)  == core_class::performance);
-    CHECK(workers::class_for(urgency::Want,    true)  == core_class::performance);
-    CHECK(workers::class_for(urgency::Content, true)  == core_class::efficiency);
-    CHECK(workers::class_for(urgency::Content, false) == core_class::performance);   // a one-class host
+    CHECK(workers::class_for(qos::Interactive, true)  == core_class::performance);
+    CHECK(workers::class_for(qos::Work,        true)  == core_class::performance);
+    CHECK(workers::class_for(qos::Utility,     true)  == core_class::efficiency);
+    CHECK(workers::class_for(qos::Background,  true)  == core_class::efficiency);
+    CHECK(workers::class_for(qos::Background,  false) == core_class::performance);   // a one-class host
 
-    const unsigned content_top = kImportanceLevels - 1, want0 = kImportanceLevels;
+    const unsigned low_top = kEfficiencyBuckets - 1, work0 = kEfficiencyBuckets;   // Utility/Background end; Work begins
     CHECK(workers::may_take(core_class::performance, kBuckets - 1, false));          // performance steals anything
-    CHECK(!workers::may_take(core_class::efficiency, want0, false));                 // efficiency never steals Want+
-    CHECK(workers::may_take(core_class::efficiency, content_top, false));            // ... but steals Content
+    CHECK(!workers::may_take(core_class::efficiency, work0, false));                    // efficiency never steals Work+
+    CHECK(workers::may_take(core_class::efficiency, low_top, false));                  // ... but steals Utility/Background
     CHECK(workers::may_take(core_class::efficiency, kBuckets - 1, true));            // ... and runs its own queue's work
 }
 
@@ -33,16 +34,16 @@ static void routing() {
     workers w({2, 2}, ~uint64_t(0));
     CHECK(w.size() == 4 && w.class_of(1) == core_class::performance && w.class_of(2) == core_class::efficiency);
     gate hold;
-    for (size_t i = 0; i < 2; i++) { w.submit({urgency::Urgent, 0, w.frame()}, [&] { hold.arrive(); hold.wait(); }, i); }
+    for (size_t i = 0; i < 2; i++) { w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, [&] { hold.arrive(); hold.wait(); }, i); }
     CHECK(hold.wait_arrived(2));
 
     core_class content_ran = core_class::performance, urgent_ran = core_class::efficiency;
     latch c(1), u(1);
-    w.submit({urgency::Content, 0, w.frame()}, [&] { content_ran = w.class_of(workers::this_worker()); c.down(); });
+    w.submit({qos::Utility, urgency::Content, 0, w.frame()}, [&] { content_ran = w.class_of(workers::this_worker()); c.down(); });
     CHECK(c.wait());
     CHECK(content_ran == core_class::efficiency);
 
-    w.submit({urgency::Urgent, 0, w.frame()}, [&] { urgent_ran = w.class_of(workers::this_worker()); u.down(); });
+    w.submit({qos::Work, urgency::Urgent, 0, w.frame()}, [&] { urgent_ran = w.class_of(workers::this_worker()); u.down(); });
     hold.release();
     CHECK(u.wait());
     CHECK(urgent_ran == core_class::performance);

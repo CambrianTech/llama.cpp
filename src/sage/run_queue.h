@@ -38,8 +38,8 @@ private:
 
     std::mutex                       m_;
     std::deque<task>                 b_[kBuckets];
-    uint32_t                         bits_ = 0;   // guarded by m_; mirrored to bitmap_ for lock-free peeks
-    std::atomic<uint32_t>            bitmap_{0};
+    uint64_t                         bits_ = 0;   // guarded by m_; mirrored to bitmap_ for lock-free peeks
+    alignas(64) std::atomic<uint64_t> bitmap_{0};   // its own cache line: thieves read it while the owner works
 };
 
 } // namespace llama_sage
