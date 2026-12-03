@@ -915,6 +915,12 @@ struct ggml_metal_device {
 
     ggml_metal_library_t library;
 
+    // the queue, the library and the residency sets are created on first use (ggml_metal_device_open),
+    // so registering a GPU that is never used never touches it (a powered-down discrete GPU, or a driver
+    // that wedges on its first command queue)
+    NSLock * open_lock;
+    bool     opened;
+
     struct ggml_metal_device_props props;
 
     // shared fusion debugging context
@@ -1139,29 +1145,65 @@ static bool ggml_metal_has_tensor(id<MTLDevice> device) {
     return false;
 }
 
-ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+// Every physical GPU, the system default first, so MTL0 stays the device it always was; the others
+// follow in the order Metal lists them (an integrated GPU beside a discrete one, an eGPU). Listing
+// them reads their properties only: nothing is created on a GPU until it is used.
+static NSArray<id<MTLDevice>> * ggml_metal_devices_phys(void) {
+    static NSArray<id<MTLDevice>> * res = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<id<MTLDevice>> * all = [NSMutableArray array];
+        id<MTLDevice> def = MTLCreateSystemDefaultDevice();
+        if (def) {
+            [all addObject:def];
+        }
+#if TARGET_OS_OSX
+        NSArray<id<MTLDevice>> * listed = MTLCopyAllDevices();
+        for (id<MTLDevice> candidate in listed) {
+            if (def == nil || candidate.registryID != def.registryID) {
+                [all addObject:candidate];
+            }
+        }
+        [listed release];
+#endif
+        [def release];
+        res = [all copy];
+    });
+    return res;
+}
+
+int ggml_metal_device_count_phys(void) {
+    return (int) ggml_metal_devices_phys().count;
+}
+
+ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) {
     ggml_metal_device_t dev = calloc(1, sizeof(struct ggml_metal_device));
 
     assert(dev != NULL);
 
     @autoreleasepool {
         if (dev->mtl_device == nil) {
-            dev->mtl_device = MTLCreateSystemDefaultDevice();
+            NSArray<id<MTLDevice>> * physical = ggml_metal_devices_phys();
+            dev->mtl_device = phys < (int) physical.count ? [physical[phys] retain] : nil;
 
             if (dev->mtl_device) {
-                dev->mtl_queue = [dev->mtl_device newCommandQueue];
-                if (dev->mtl_queue == nil) {
-                    GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
-                }
+                dev->open_lock = [NSLock new];
+                dev->opened    = false;
 
                 dev->addr_virt = 0x000000400ULL;
 
                 dev->props.device = device;
 
-                // the Metal backend uses the system default device as the single physical device;
-                // additional (virtual) devices are emulated on top of it via GGML_METAL_DEVICES
-                dev->props.device_phys = 0;
-                dev->props.device_virt = device;
+                // each physical GPU is a device; additional (virtual) devices are emulated on top of the
+                // system default via GGML_METAL_DEVICES
+                dev->props.device_phys = phys;
+                dev->props.device_virt = phys == 0 ? device : 0;
+
+#if TARGET_OS_OSX
+                dev->props.is_integrated = dev->mtl_device.isLowPower;
+#else
+                dev->props.is_integrated = false;
+#endif
 
                 dev->props.has_simdgroup_reduction  = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
                 dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
@@ -1322,17 +1364,6 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                     snprintf(dev->props.desc, sizeof(dev->props.desc), "%s", gpu_name);
                 }
 
-                dev->library = ggml_metal_library_init(dev);
-                if (!dev->library) {
-                    GGML_LOG_ERROR("%s: error: failed to create library\n", __func__);
-                }
-
-                if (dev->props.use_residency_sets) {
-                    dev->rsets = ggml_metal_rsets_init(dev);
-                } else {
-                    dev->rsets = nil;
-                }
-
                 // print MTL GPU family:
                 GGML_LOG_INFO("%s: GPU name:   %s (%s)\n", __func__, dev->props.name, dev->props.desc);
 
@@ -1401,6 +1432,9 @@ void ggml_metal_device_free(ggml_metal_device_t dev) {
             dev->mtl_queue = nil;
         }
 
+        [dev->open_lock release];
+        dev->open_lock = nil;
+
         if (dev->mtl_device) {
             [dev->mtl_device release];
             dev->mtl_device = nil;
@@ -1414,11 +1448,36 @@ void * ggml_metal_device_get_obj(ggml_metal_device_t dev) {
     return dev->mtl_device;
 }
 
+// create the queue, the library and the residency sets the first time the device is used
+static void ggml_metal_device_open(ggml_metal_device_t dev) {
+    [dev->open_lock lock];
+    if (!dev->opened) {
+        dev->opened = true;
+
+        GGML_LOG_INFO("%s: opening %s (%s)\n", __func__, dev->props.name, dev->props.desc);
+
+        dev->mtl_queue = [dev->mtl_device newCommandQueue];
+        if (dev->mtl_queue == nil) {
+            GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
+        }
+
+        dev->library = ggml_metal_library_init(dev);
+        if (!dev->library) {
+            GGML_LOG_ERROR("%s: error: failed to create library\n", __func__);
+        }
+
+        dev->rsets = dev->props.use_residency_sets ? ggml_metal_rsets_init(dev) : nil;
+    }
+    [dev->open_lock unlock];
+}
+
 void * ggml_metal_device_get_queue(ggml_metal_device_t dev) {
+    ggml_metal_device_open(dev);
     return dev->mtl_queue;
 }
 
 ggml_metal_library_t ggml_metal_device_get_library(ggml_metal_device_t dev) {
+    ggml_metal_device_open(dev);
     return dev->library;
 }
 
@@ -1426,6 +1485,8 @@ void ggml_metal_device_rsets_add(ggml_metal_device_t dev, ggml_metal_rset_t rset
     if (rset == nil) {
         return;
     }
+
+    ggml_metal_device_open(dev);
 
     GGML_ASSERT(dev->rsets);
 
@@ -1440,6 +1501,8 @@ void ggml_metal_device_rsets_rm(ggml_metal_device_t dev, ggml_metal_rset_t rset)
     if (rset == nil) {
         return;
     }
+
+    ggml_metal_device_open(dev);
 
     GGML_ASSERT(dev->rsets);
 
@@ -2392,7 +2455,7 @@ void ggml_metal_buffer_memset_tensor(ggml_metal_buffer_t buf, struct ggml_tensor
         struct ggml_metal_buffer_id bid_dst = ggml_metal_buffer_get_id(buf, tensor);
         bid_dst.offs += offset;
 
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2433,7 +2496,7 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor * 
         //       this is alternative to waitUntilCompleted, which should be faster, but don't seem to make much difference
         dispatch_semaphore_t completion_semaphore = dispatch_semaphore_create(0);
 
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2484,7 +2547,7 @@ void ggml_metal_buffer_get_tensor(ggml_metal_buffer_t buf, const struct ggml_ten
 
         GGML_ASSERT(buf_dst);
 
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2558,7 +2621,7 @@ void ggml_metal_buffer_set_tensor_n(ggml_metal_buffer_t buf, struct ggml_tensor 
 
         GGML_ASSERT(buf_src);
 
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2615,7 +2678,7 @@ void ggml_metal_buffer_get_tensor_n(ggml_metal_buffer_t buf, const struct ggml_t
 
         GGML_ASSERT(buf_dst);
 
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2667,7 +2730,7 @@ bool ggml_metal_buffer_cpy_tensor(ggml_metal_buffer_t buf_dst, const struct ggml
             return false;
         }
 
-        id<MTLCommandBuffer> cmd_buf = [buf_dst->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf_dst->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2730,7 +2793,7 @@ bool ggml_metal_buffer_cpy_tensor_n(ggml_metal_buffer_t buf_dst, const struct gg
             }
         }
 
-        id<MTLCommandBuffer> cmd_buf = [buf_dst->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf_dst->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
@@ -2763,7 +2826,7 @@ void ggml_metal_buffer_clear(ggml_metal_buffer_t buf, uint8_t value) {
     }
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
+        id<MTLCommandBuffer> cmd_buf = [(id<MTLCommandQueue>) ggml_metal_device_get_queue(buf->dev) commandBufferWithUnretainedReferences];
 
         {
             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
