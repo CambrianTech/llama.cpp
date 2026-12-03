@@ -20,6 +20,7 @@
 #include <atomic>
 #include <new>
 #include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -728,6 +729,14 @@ int main(int argc, char ** argv) {
         require_move(st(llama_persona_write_file(saved, path.c_str(), 7)), llama_persona_move::done, "a written to her file");
         // a second save to her fixed path replaces the first (Windows CRT rename refuses an existing destination)
         require_move(st(llama_persona_write_file(saved, path.c_str(), 7)), llama_persona_move::done, "a written again over her file");
+        // what this catches: an io_error nobody can diagnose (the 5090, 2026-12-03: Sahar's stop wrote io_error with no
+        // step, path or OS error). A failed write names its step and the OS's error; the next good one clears it.
+        const std::string nowhere = (std::filesystem::temp_directory_path() / "test-persona-blocks-no-dir" / "a.cpb").string();
+        require_move(st(llama_persona_write_file(saved, nowhere.c_str(), 7)), llama_persona_move::io_error, "a write into no directory");
+        const llama_persona_io_receipt failed = llama_persona_last_io_failure(saved);
+        require(failed.step == LLAMA_PERSONA_IO_OPEN && failed.os_error == ENOENT, "the failed write names its open and ENOENT");
+        require_move(st(llama_persona_write_file(saved, path.c_str(), 7)), llama_persona_move::done, "a written once more");
+        require(llama_persona_last_io_failure(saved).step == LLAMA_PERSONA_IO_NONE, "a good write clears the failure");
         llama_persona_free(saved);
 
         llama_persona * other = llama_persona_init(f.ctx, 0xB, 1);
@@ -743,6 +752,10 @@ int main(int argc, char ** argv) {
         std::filesystem::copy_file(path, cut, std::filesystem::copy_options::overwrite_existing);
         std::filesystem::resize_file(cut, std::filesystem::file_size(cut) / 2);
         const auto refused = st(llama_persona_read_file(back, cut.c_str(), 7));
+        if (refused == llama_persona_move::io_error) {
+            const llama_persona_io_receipt short_read = llama_persona_last_io_failure(back);
+            require(short_read.step == LLAMA_PERSONA_IO_READ && short_read.os_error == 0, "a truncated file is a short read with no OS error");
+        }
         require(refused == llama_persona_move::io_error || refused == llama_persona_move::file_mismatch, "a truncated file is refused");
         // a length the file claims beyond this memory's geometry (here, its first K layer's, at byte 69: magic, version,
         // owner, epoch, seq, row id, recurrent layout, generation, where her rows are, attached bytes, row and layer

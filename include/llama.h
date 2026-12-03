@@ -1075,6 +1075,23 @@ extern "C" {
         uint64_t move; // which of her moves (counted from 1): what a later device-time receipt names
     };
     LLAMA_API struct llama_persona_traffic_receipt llama_persona_last_move(const struct llama_persona * persona);
+    // Why her last file write or read returned io_error: the step that failed and the OS's own error for it (errno, or
+    // GetLastError for a Windows replace; 0 when the OS gave none, e.g. a read that met the end of a short file). Kept
+    // until her next file write or read, which clears it. The caller holds the path.
+    enum llama_persona_io_step {
+        LLAMA_PERSONA_IO_NONE    = 0,
+        LLAMA_PERSONA_IO_OPEN    = 1, // fopen of <path>.tmp (write) or <path> (read)
+        LLAMA_PERSONA_IO_WRITE   = 2, // a short fwrite
+        LLAMA_PERSONA_IO_FLUSH   = 3,
+        LLAMA_PERSONA_IO_CLOSE   = 4,
+        LLAMA_PERSONA_IO_REPLACE = 5, // <path>.tmp over <path> (rename, MoveFileEx)
+        LLAMA_PERSONA_IO_READ    = 6, // a short fread
+    };
+    struct llama_persona_io_receipt {
+        int32_t step; // llama_persona_io_step
+        int32_t os_error;
+    };
+    LLAMA_API struct llama_persona_io_receipt llama_persona_last_io_failure(const struct llama_persona * persona);
     // Wait until her last move's queued copies have landed (nothing when they have, or when it queued none): the
     // completion a receipt's time is measured to, apart from the enqueue. Returns whether it had to wait.
     LLAMA_API bool llama_persona_settle(const struct llama_persona * persona);

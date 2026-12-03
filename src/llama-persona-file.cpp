@@ -14,6 +14,7 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -43,12 +44,20 @@ constexpr size_t CELL_BYTES = 4 + 4 + 4 + 4 + 1;
 struct writer {
     std::FILE * f;
     bool ok = true;
-    template <typename T> void put(const T & v) { ok = ok && std::fwrite(&v, sizeof(T), 1, f) == 1; }
+    int  os_error = 0; // the OS's error at the first short write
+    // `n` bytes at `p` in one write, once nothing before failed
+    void out(const void * p, size_t n) {
+        if (ok && n > 0 && std::fwrite(p, 1, n, f) != n) {
+            ok = false;
+            os_error = errno;
+        }
+    }
+    template <typename T> void put(const T & v) { out(&v, sizeof(T)); }
     // bytes already laid out, in one write
-    void raw(const std::vector<uint8_t> & b) { ok = ok && (b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size()); }
+    void raw(const std::vector<uint8_t> & b) { out(b.data(), b.size()); }
     template <typename R> void bytes(const R & b) {
         put<uint64_t>(b.size());
-        ok = ok && (b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size());
+        out(b.data(), b.size());
     }
     // her rows straight from her own storage (the Core's pointer move): each layer one device-to-host transfer of
     // exactly her rows into one reused buffer, then one write. The same format as rows(), so either reader takes it.
@@ -74,7 +83,7 @@ struct writer {
             put<uint64_t>(n);
             if (n > 0) {
                 ggml_backend_tensor_get(layers[i], staging, 0, n);
-                ok = ok && std::fwrite(staging, 1, n, f) == n;
+                out(staging, n);
             }
         }
     }
@@ -89,6 +98,8 @@ struct writer {
 struct reader {
     std::FILE * f;
     bool ok = true;
+    // the OS's error behind a short read; 0 when the file simply ended (a truncated file)
+    int os_error() const { return std::ferror(f) ? errno : 0; }
     template <typename T> T get() {
         T v{};
         ok = ok && std::fread(&v, sizeof(T), 1, f) == 1;
@@ -129,12 +140,43 @@ struct reader {
 
 // Replace `path` with the finished `tmp` in one step. POSIX rename replaces an existing destination; the Windows CRT's
 // refuses one (Codex on #155, UCRT on BigMama: -1 with the old body intact), so a second save to her fixed path failed.
-bool replace_file(const std::string & tmp, const char * path) {
+// Returns the OS's error, 0 on success.
+int32_t replace_file(const std::string & tmp, const char * path) {
 #ifdef _WIN32
-    return MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    return MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0 ? 0 : (int32_t) GetLastError();
 #else
-    return std::rename(tmp.c_str(), path) == 0;
+    return std::rename(tmp.c_str(), path) == 0 ? 0 : errno;
 #endif
+}
+
+// Her file call failed at `step` with the OS's `os_error`: kept for llama_persona_last_io_failure, returned as io_error.
+int32_t io_failed(const llama_persona_blocks & b, llama_persona_io_step step, int32_t os_error) {
+    b.io_failed = { step, os_error };
+    return (int32_t) llama_persona_move::io_error;
+}
+
+// A finished write: flushed, closed and moved over `path`, or the step that failed (its tmp removed).
+int32_t finish_write(const llama_persona_blocks & b, writer & w, const std::string & tmp, const char * path) {
+    llama_persona_io_receipt failed { LLAMA_PERSONA_IO_NONE, 0 };
+    if (!w.ok) {
+        failed = { LLAMA_PERSONA_IO_WRITE, w.os_error };
+    } else if (std::fflush(w.f) != 0) {
+        failed = { LLAMA_PERSONA_IO_FLUSH, errno };
+    }
+    const bool closed = std::fclose(w.f) == 0;
+    if (failed.step == LLAMA_PERSONA_IO_NONE && !closed) {
+        failed = { LLAMA_PERSONA_IO_CLOSE, errno };
+    }
+    if (failed.step == LLAMA_PERSONA_IO_NONE) {
+        if (const int32_t os = replace_file(tmp, path); os != 0) {
+            failed = { LLAMA_PERSONA_IO_REPLACE, os };
+        }
+    }
+    if (failed.step != LLAMA_PERSONA_IO_NONE) {
+        std::remove(tmp.c_str());
+        return io_failed(b, (llama_persona_io_step) failed.step, failed.os_error);
+    }
+    return (int32_t) llama_persona_move::done;
 }
 
 // her recurrent storage's r (`which` 0) or s (1) tensor of every layer, from its layer-major r, s, p list
@@ -160,9 +202,10 @@ int32_t llama_persona_write_file(const llama_persona * persona, const char * pat
         return (int32_t) llama_persona_move::file_mismatch; // never saved: these blocks hold nothing of hers to write
     }
     const std::string tmp = std::string(path) + ".tmp";
+    b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
     std::FILE * f = std::fopen(tmp.c_str(), "wb");
     if (f == nullptr) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
     writer w { f };
     w.put(MAGIC);
@@ -228,20 +271,15 @@ int32_t llama_persona_write_file(const llama_persona * persona, const char * pat
         w.rows(b.rs.r);
         w.rows(b.rs.s);
     }
-    const bool flushed = w.ok && std::fflush(f) == 0;
-    const bool closed = std::fclose(f) == 0;
-    if (!flushed || !closed || !replace_file(tmp, path)) {
-        std::remove(tmp.c_str());
-        return (int32_t) llama_persona_move::io_error;
-    }
-    return (int32_t) llama_persona_move::done;
+    return finish_write(b, w, tmp, path);
 }
 
 int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint64_t generation) {
     auto & b = persona->blocks;
+    b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
     std::FILE * f = std::fopen(path, "rb");
     if (f == nullptr) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
     closes guard { f };
     reader r { f };
@@ -249,13 +287,13 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     const uint32_t magic = r.get<uint32_t>();
     const uint32_t version = r.get<uint32_t>();
     if (!r.ok || magic != MAGIC || (version != VERSION && version != 1)) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     const uint64_t owner = r.get<uint64_t>();
     const uint64_t epoch = r.get<uint64_t>();
     const int32_t  seq   = r.get<int32_t>();
     if (!r.ok) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // hers only: the persona and epoch her token history names (the identity every move checks)
     if (owner != persona->tokens->persona() || epoch != persona->tokens->epoch()) {
@@ -264,7 +302,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     // this memory's rows only: the row format (layers, types, widths) and the recurrent layout her prepared blocks carry;
     // the stream size may differ, and she fits when her rows and every cell she occupies are inside this stream
     if (r.get<uint64_t>() != b.kv_rows || r.get<uint64_t>() != b.rs_layout || !r.ok) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // format 2: this stop's record only, and where her rows are. A record whose rows are in storage binds only to attached
     // storage of exactly the bytes it names (her own file, mapped by the caller); one whose rows are here fills any storage.
@@ -274,7 +312,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
         rows_in = r.get<uint8_t>();
         const uint64_t storage_bytes = r.get<uint64_t>();
         if (!r.ok) {
-            return (int32_t) llama_persona_move::io_error;
+            return io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
         }
         if (written_in != generation || rows_in > ROWS_IN_STORAGE) {
             return mismatch;
@@ -300,18 +338,18 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     std::vector<llama_persona_rows> k, v, rs_r, rs_s;
     const bool rows_here = rows_in == ROWS_IN_RECORD;
     if (!r.ok || (rows_here && (!r.rows(k, k_bytes) || !r.rows(v, v_bytes)))) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     const uint32_t n_cells = r.get<uint32_t>();
     const uint32_t occupied = r.get<uint32_t>();
     if (!r.ok || occupied > n_cells || occupied > stream_cells) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     struct cell { uint32_t i; llama_pos pos; llama_kv_cell_ext ext; bool hers; };
     // her cell table in one transfer, sized from `occupied` only once it is known to fit this stream (checked above)
     std::vector<uint8_t> table;
     if (!r.raw(table, size_t(occupied) * CELL_BYTES)) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     std::vector<cell> cells(occupied);
     const uint8_t * at = table.data();
@@ -335,7 +373,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     // her recurrent rows are here unless her record says her rows are in storage and she holds recurrent storage
     const bool rs_here = rows_here || !b.rs.storage.held();
     if (!r.ok || (rs_here && (!r.rows(rs_r, r_bytes) || !r.rows(rs_s, s_bytes)))) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // every check passed: commit. Her cells start from the empty, stream-sized object her preparation made.
     llama_kv_cells restored;
@@ -416,9 +454,10 @@ static int32_t checkpoint_write_file(const llama_persona * persona, const llama_
         return (int32_t) llama_persona_move::checkpoint_ahead;
     }
     const std::string tmp = std::string(path) + ".tmp";
+    b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
     std::FILE * f = std::fopen(tmp.c_str(), "wb");
     if (f == nullptr) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
     writer w { f };
     w.put(CHECKPOINT_MAGIC);
@@ -433,13 +472,7 @@ static int32_t checkpoint_write_file(const llama_persona * persona, const llama_
     w.put<uint32_t>(c.rs.rs_idx);
     w.rows(c.rs.r);
     w.rows(c.rs.s);
-    const bool flushed = w.ok && std::fflush(f) == 0;
-    const bool closed = std::fclose(f) == 0;
-    if (!flushed || !closed || !replace_file(tmp, path)) {
-        std::remove(tmp.c_str());
-        return (int32_t) llama_persona_move::io_error;
-    }
-    return (int32_t) llama_persona_move::done;
+    return finish_write(b, w, tmp, path);
 }
 
 static int32_t checkpoint_read_file(llama_persona * persona, const char * path, uint64_t generation, llama_persona_checkpoint * out) {
@@ -449,9 +482,10 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
     if (!b.owned) {
         return (int32_t) llama_persona_move::file_mismatch; // her record was not read back: nothing to bind it to
     }
+    b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
     std::FILE * f = std::fopen(path, "rb");
     if (f == nullptr) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
     closes guard { f };
     reader r { f };
@@ -467,7 +501,7 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
     const llama_pos rs_pos = r.get<llama_pos>();
     const uint32_t rs_idx  = r.get<uint32_t>();
     if (!r.ok) {
-        return (int32_t) llama_persona_move::io_error;
+        return io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // hers, of this stop, for this memory, at a position her restored cells hold
     if (magic != CHECKPOINT_MAGIC || version != CHECKPOINT_VERSION || owner != b.owner || epoch != b.owner_epoch ||
@@ -480,7 +514,7 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
     const std::vector<size_t> s_bytes = has_state ? g.s_bytes : std::vector<size_t>(g.s_bytes.size(), 0);
     std::vector<llama_persona_rows> rs_r, rs_s;
     if (!r.rows(rs_r, r_bytes) || !r.rows(rs_s, s_bytes)) {
-        return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
+        return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // every check passed: bind it to her restored cells, as a take would have. Both allocations come first (a refusal
     // here leaves her cells and the checkpoint as they were); what follows reserves nothing and cannot throw.
@@ -521,4 +555,8 @@ int32_t llama_persona_checkpoint_read_file(llama_persona * persona, const char *
         out->blocks.taken = false;
         return (int32_t) llama_persona_move::out_of_memory;
     }
+}
+
+llama_persona_io_receipt llama_persona_last_io_failure(const llama_persona * persona) {
+    return persona->blocks.io_failed;
 }

@@ -133,6 +133,8 @@ struct llama_persona_blocks {
     // what her last move left queued on the device (llama-persona-rows.h): declared first, so a move-assign settles it
     // before her old rows are replaced, and settled by the destructor before any row is freed
     llama_persona_pending  pending;
+    // why her last file write or read failed (llama_persona_last_io_failure): written by those calls, which take her const
+    mutable llama_persona_io_receipt io_failed { LLAMA_PERSONA_IO_NONE, 0 };
     llama_seq_id           seq       = -1;
     // whose blocks these are: the owner of her token history when they were saved (persona + epoch), stamped by a
     // completed save and checked by every load, native or public, before anything is written; never retagged
