@@ -73,6 +73,7 @@ struct llama_context {
     llama_persona_move persona_load(llama_seq_id seq_id, uint32_t stream, llama_persona_blocks & in, const llama_persona_identity & who);
     // a move may exchange the KV storage a built graph points into: no graph is reused across it
     void persona_moved();
+    void persona_copies_ready(); // Continuum: the copier her rows move by, built once the backends exist
     // load her into an empty stream the memory chooses (no_empty_stream when none is)
     llama_persona_move persona_bind(llama_seq_id seq_id, llama_persona_blocks & in, const llama_persona_identity & who);
     llama_persona_move persona_checkpoint(llama_seq_id seq_id, llama_persona_checkpoint_blocks & out, const llama_persona_identity & who);
@@ -587,6 +588,7 @@ private:
     llama_graph_slots graph_slots;
     llama_output_ring output_ring; // Continuum (llama-output-ring.cpp)
     llama_device_fences fences { 8 }; // Continuum: the one owner of waiting on the device (llama-device-fences.cpp)
+    llama_persona_copier persona_copier; // Continuum: how a mind's rows move on a device that cannot view host memory
     void output_ring_swap();
     void output_ring_record();
     void graph_slot_swap(llama_graph_slot & slot);

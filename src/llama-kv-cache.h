@@ -183,6 +183,11 @@ public:
     // (seq_to_stream stays a permutation; her cells are never retagged). Requires each stream to be one sequence's (a
     // stream per sequence, or one stream and one sequence; never unified KV shared by several) and flash attention.
     llama_persona_move persona_prepare(llama_persona_blocks & blocks) const override;
+    void persona_copy_with(const llama_persona_copier * copier) override;
+    // Continuum: rows of a stream written outside a persona move (a decode's cells, a shift, a stream copy, a clear, a
+    // session read) are no longer the rows it was loaded from: her next save copies them (llama-kv-cache-persona.cpp)
+    void persona_written(const slot_info & sinfo);
+    void persona_rewritten(uint32_t strm); // every row of `strm`; n_stream or more: of every stream
     uint64_t persona_layout() const { return persona_layout_id; }
     int32_t persona_empty_stream() const override;
     // every stream belongs to one sequence: a stream per sequence, or one stream and one sequence
@@ -364,6 +369,9 @@ private:
     llama_memory_bufs ctxs_bufs;
     std::vector<llama_persona_memory> persona_own;        // per layer K then V: the stream's own memory, before its first view
     llama_kv_storage *          persona_viewed = nullptr; // the mind's storage the stream views now, or nullptr
+    const llama_persona_copier * persona_copier = nullptr; // how her rows move without storage of her own (the context's)
+    std::vector<uint32_t>       persona_clean;            // per stream: its first rows still equal to the rows it was loaded from
+    std::vector<uint64_t>       persona_clean_of;         // per stream: whose rows those are (llama_kv_stream_blocks::rows_id; 0: none)
 
     // the current index from where we start searching for a free slot in the ring buffer of KV cells (see find_slot())
     // note: this is not part of the KV state and it's only used to speed-up the find_slot() method

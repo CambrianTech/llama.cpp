@@ -19,6 +19,7 @@ set(LLAMA_CORE_SOURCES
     llama-context-persona.cpp
     llama-context-api.cpp
     llama-persona-file.cpp
+    llama-persona-rows.cpp
     llama-context-opt.cpp
     llama-graph-slots.cpp
     llama-adapter-seq.cpp

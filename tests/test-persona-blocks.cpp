@@ -563,6 +563,38 @@ int main(int argc, char ** argv) {
         require_move(st(llama_persona_bind(f.ctx, 0, p)), llama_persona_move::done, "bound into a stream the memory chose");
         f.require_continues("continues after an owned move through the public seam", 0, ref_a0);
 
+        // what this catches (the 5090, 2026-12-02: every switch copied all of her rows out and in, ~105 ms, 30% of the
+        // Core): a save copies only the rows written since she was loaded; the rows the stream still holds as she was
+        // loaded are kept, and she continues byte-identical to never having moved
+        {
+            llama_memory_clear(llama_get_memory(f.ctx), true);
+            f.prompt(0, 1);
+            f.decode_one(0, 5 % f.n_vocab, f.n_prompt);
+            const std::vector<float> in_place = f.decode_one(0, 6 % f.n_vocab, f.n_prompt + 1);
+
+            llama_memory_clear(llama_get_memory(f.ctx), true);
+            f.prompt(0, 1);
+            require_move(st(llama_persona_save(f.ctx, 0, p)), llama_persona_move::done, "her first save");
+            const llama_persona_traffic_receipt full = llama_persona_last_move(p);
+            require_move(st(llama_persona_bind(f.ctx, 0, p)), llama_persona_move::done, "she binds");
+            require_move(st(llama_persona_save(f.ctx, 0, p)), llama_persona_move::done, "saved again with nothing written");
+            const llama_persona_traffic_receipt none = llama_persona_last_move(p);
+            require_move(st(llama_persona_bind(f.ctx, 0, p)), llama_persona_move::done, "she binds again");
+            f.decode_one(0, 5 % f.n_vocab, f.n_prompt);
+            require_move(st(llama_persona_save(f.ctx, 0, p)), llama_persona_move::done, "saved after one token");
+            const llama_persona_traffic_receipt one = llama_persona_last_move(p);
+            require_move(st(llama_persona_bind(f.ctx, 0, p)), llama_persona_move::done, "she binds after her delta");
+            llama_persona_settle(p);
+            require_identical("continues after a delta save", in_place, f.decode_one(0, 6 % f.n_vocab, f.n_prompt + 1));
+            fprintf(stderr, "delta save: first %llu kv bytes (kept %llu rows), unchanged %llu (kept %llu), one token %llu (kept %llu); rs %llu\n",
+                    (unsigned long long) full.kv_bytes, (unsigned long long) full.kept_rows,
+                    (unsigned long long) none.kv_bytes, (unsigned long long) none.kept_rows,
+                    (unsigned long long) one.kv_bytes, (unsigned long long) one.kept_rows, (unsigned long long) one.rs_bytes);
+            require(full.kept_rows == 0 && full.kv_bytes > 0, "a first save copies every row");
+            require(none.kv_bytes == 0 && none.kept_rows > 0, "a save with nothing written copies no attention row");
+            require(one.kv_bytes > 0 && one.kv_bytes < full.kv_bytes && one.kept_rows > 0, "a save after one token copies only past what she was loaded with");
+        }
+
         // every stream occupied: a bind places nobody and changes nothing
         llama_persona * q = llama_persona_init(f.ctx, 0xB0B, 1);
         require(q != nullptr, "a second persona");

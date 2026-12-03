@@ -240,6 +240,11 @@ llama_device_access llama_memory_hybrid::persona_load_access(const llama_persona
     return llama_device_access_max(mem_attn->persona_load_access(in), mem_recr->persona_load_access(in));
 }
 
+void llama_memory_hybrid::persona_copy_with(const llama_persona_copier * copier) {
+    mem_attn->persona_copy_with(copier);
+    mem_recr->persona_copy_with(copier);
+}
+
 void llama_memory_hybrid::persona_commit_save(llama_seq_id seq_id, llama_persona_blocks & out) {
     mem_attn->persona_commit_save(seq_id, out);
     mem_recr->persona_commit_save(seq_id, out);

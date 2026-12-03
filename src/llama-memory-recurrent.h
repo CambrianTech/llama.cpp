@@ -113,6 +113,8 @@ public:
     bool persona_by_pointer() const;
     std::vector<ggml_tensor *> persona_tensors() const; // per layer r, s, p (nullptr where absent), layer-major
     void persona_view(llama_rs_storage * storage);
+    void persona_copy_with(const llama_persona_copier * copier) override;
+    bool persona_copies_queued() const; // every state tensor's copy runs on its device's queue
     bool persona_clear_view(); // zero what the memory reads now, never a parked mind's storage
     size_t persona_storage_bytes() const override;
     bool persona_storage_viewable() const override;
@@ -173,6 +175,7 @@ private:
     uint64_t compute_persona_layout() const;
     std::vector<llama_persona_memory> persona_own;        // per layer r, s, p: this memory's own, before its first view
     llama_rs_storage *                persona_viewed = nullptr; // the mind's storage this memory views now, or nullptr
+    const llama_persona_copier *      persona_copier = nullptr; // how her rows move without storage of her own (the context's)
     //const llama_model & model;
     const llama_hparams & hparams;
 

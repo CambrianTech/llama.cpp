@@ -52,13 +52,18 @@ llama_persona_move llama_context::persona_save(llama_seq_id seq_id, llama_person
     if (!memory) {
         return llama_persona_move::unsupported;
     }
+    persona_copies_ready();
     // only a save that reads her rows on the CPU waits, and only for the last work on her sequence
     fences.before_cpu(seq_id, memory->persona_save_access(seq_id, out));
+    // the check may grow her host rows on the CPU: her copies still queued from her last move land first
+    out.pending.settle();
+    out.moved = {};
     const llama_persona_move checked = memory->persona_check_save(seq_id, out);
     if (checked != llama_persona_move::done) {
         return checked;
     }
     memory->persona_commit_save(seq_id, out);
+    out.pending.seal(); // her copies are queued behind her work; the CPU waits for them only to read, grow or free her rows
     persona_moved();
     out.owned       = true; // a completed save stamps her blocks with her owner
     out.owner       = who.persona;
@@ -73,17 +78,29 @@ llama_persona_move llama_context::persona_load(llama_seq_id seq_id, uint32_t str
     if (!in.belongs_to(who)) {
         return llama_persona_move::wrong_owner; // refused before anything is written
     }
-    // a pointer load writes nothing; a load by bytes writes the stream's memory, which the stream's previous occupant's
-    // queued work may still read, so it waits for all submitted work
+    persona_copies_ready();
+    // a pointer load writes nothing; a load by bytes from the CPU writes the stream's memory, which the stream's previous
+    // occupant's queued work may still read, so it waits for all submitted work; a load queued on the device runs behind it
     fences.before_cpu_all(memory->persona_load_access(in));
     llama_persona_slot slot;
+    in.moved = {};
     const llama_persona_move checked = memory->persona_check_load(seq_id, stream, in, slot);
     if (checked != llama_persona_move::done) {
         return checked;
     }
     memory->persona_commit_load(seq_id, slot, in);
+    in.pending.seal();
     persona_moved();
     return llama_persona_move::done;
+}
+
+// The copier is built from the context's backends, which exist only after its memory: once, before the first move.
+void llama_context::persona_copies_ready() {
+    if (persona_copier.built() || !memory) {
+        return;
+    }
+    persona_copier.build(backends);
+    memory->persona_copy_with(&persona_copier);
 }
 
 llama_persona_move llama_context::persona_bind(llama_seq_id seq_id, llama_persona_blocks & in, const llama_persona_identity & who) {
@@ -203,6 +220,17 @@ int32_t llama_persona_checkpoint_rewind(llama_context * ctx, llama_seq_id seq_id
 
 llama_pos llama_persona_checkpoint_pos(const llama_persona_checkpoint * checkpoint) {
     return checkpoint->blocks.taken ? checkpoint->blocks.pos : -1;
+}
+
+llama_persona_traffic_receipt llama_persona_last_move(const llama_persona * persona) {
+    const auto & m = persona->blocks.moved;
+    return { m.kv, m.rs, m.kept_rows };
+}
+
+bool llama_persona_settle(const llama_persona * persona) {
+    const uint64_t before = persona->blocks.pending.waits();
+    persona->blocks.pending.settle();
+    return persona->blocks.pending.waits() != before;
 }
 
 size_t llama_persona_checkpoint_bytes(const llama_persona_checkpoint * checkpoint) {

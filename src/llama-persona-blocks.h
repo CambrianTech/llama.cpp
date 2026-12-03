@@ -8,6 +8,7 @@
 
 #include "llama.h"
 #include "llama-kv-cells.h"
+#include "llama-persona-rows.h"
 #include "ggml-cpp.h"
 
 #include <cstdint>
@@ -46,9 +47,13 @@ struct llama_kv_stream_blocks {
     uint32_t                          n_rows = 0;
     // the Core (one stream): her KV in her own storage, exchanged by pointer (k and v below stay empty)
     llama_kv_storage                  storage;
-    // several streams: her rows copied out
-    std::vector<std::vector<uint8_t>> k;     // per KV layer: n_rows rows of K
-    std::vector<std::vector<uint8_t>> v;     // per KV layer: n_rows rows of V (empty for a layer without V)
+    // no storage of her own (a discrete device): her rows copied out, held in pinned host memory
+    std::vector<llama_persona_rows> k;     // per KV layer: n_rows rows of K
+    std::vector<llama_persona_rows> v;     // per KV layer: n_rows rows of V (empty for a layer without V)
+    // which rows these are: set when a stream is loaded from them, cleared when the CPU writes them (a file restore).
+    // A stream remembers whose rows it was loaded from and how many it still holds unchanged, so her next save copies
+    // only the rows past those (a context only appends: a switch moves her new rows, never her whole history)
+    uint64_t                        rows_id = 0;
     llama_kv_cells                    cells; // hers while she is out; an empty, stream-sized object while she is in
 };
 
@@ -93,8 +98,8 @@ struct llama_rs_seq_blocks {
     uint32_t                          rs_idx    = 0;
     // the Core: her rows in her own storage, viewed by pointer (r and s below stay empty)
     llama_rs_storage                  storage;
-    std::vector<std::vector<uint8_t>> r; // per layer: (1 + n_rs_seq) rows of r, group-major
-    std::vector<std::vector<uint8_t>> s; // per layer: (1 + n_rs_seq) rows of s, group-major
+    std::vector<llama_persona_rows> r; // per layer: (1 + n_rs_seq) rows of r, group-major
+    std::vector<llama_persona_rows> s; // per layer: (1 + n_rs_seq) rows of s, group-major
 };
 
 // the byte geometry of this memory's rows, recorded once by persona_prepare from the memory's own tensors: a read of her
@@ -115,7 +120,17 @@ struct llama_persona_identity {
     uint64_t epoch   = 0;
 };
 
+// what her last save or load moved: the receipt a swap reports, counted as queued (bytes, never estimated)
+struct llama_persona_traffic {
+    uint64_t kv        = 0; // attention rows copied
+    uint64_t rs        = 0; // recurrent rows copied
+    uint64_t kept_rows = 0; // attention rows a save did not copy: the stream still held them as she was loaded
+};
+
 struct llama_persona_blocks {
+    // what her last move left queued on the device (llama-persona-rows.h): declared first, so a move-assign settles it
+    // before her old rows are replaced, and settled by the destructor before any row is freed
+    llama_persona_pending  pending;
     llama_seq_id           seq       = -1;
     // whose blocks these are: the owner of her token history when they were saved (persona + epoch), stamped by a
     // completed save and checked by every load, native or public, before anything is written; never retagged
@@ -134,6 +149,12 @@ struct llama_persona_blocks {
     llama_persona_geometry geometry;
     llama_kv_stream_blocks kv;
     llama_rs_seq_blocks    rs;
+    llama_persona_traffic  moved; // her last move's copies (reset as each save or load begins)
+
+    llama_persona_blocks() = default;
+    llama_persona_blocks(llama_persona_blocks &&) noexcept = default;
+    llama_persona_blocks & operator=(llama_persona_blocks &&) noexcept = default;
+    ~llama_persona_blocks() { pending.settle(); }
 };
 
 // where a load puts her, reserved by the check phase: the attention stream, the recurrent cell, and the cell's

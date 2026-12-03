@@ -1063,6 +1063,18 @@ extern "C" {
     // taken from, which travels with her between streams: a rewind for another owner is wrong_owner, and onto cells
     // that are not that lineage, or were cut at or below its position since (a slot reused by another mind, a restart,
     // an eviction), is checkpoint_stale. Her rows never reach anyone else's KV.
+    // What her last save or load copied, counted as queued: attention bytes, recurrent bytes, and the attention rows a
+    // save did not copy because the stream still held them unchanged since she was loaded (0 for a pointer move).
+    struct llama_persona_traffic_receipt {
+        uint64_t kv_bytes;
+        uint64_t rs_bytes;
+        uint64_t kept_rows;
+    };
+    LLAMA_API struct llama_persona_traffic_receipt llama_persona_last_move(const struct llama_persona * persona);
+    // Wait until her last move's queued copies have landed (nothing when they have, or when it queued none): the
+    // completion a receipt's time is measured to, apart from the enqueue. Returns whether it had to wait.
+    LLAMA_API bool llama_persona_settle(const struct llama_persona * persona);
+
     struct llama_persona_checkpoint;
     LLAMA_API struct llama_persona_checkpoint * llama_persona_checkpoint_init(void);
     LLAMA_API void    llama_persona_checkpoint_free(struct llama_persona_checkpoint * checkpoint);

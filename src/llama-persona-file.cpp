@@ -46,7 +46,7 @@ struct writer {
     template <typename T> void put(const T & v) { ok = ok && std::fwrite(&v, sizeof(T), 1, f) == 1; }
     // bytes already laid out, in one write
     void raw(const std::vector<uint8_t> & b) { ok = ok && (b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size()); }
-    void bytes(const std::vector<uint8_t> & b) {
+    template <typename R> void bytes(const R & b) {
         put<uint64_t>(b.size());
         ok = ok && (b.empty() || std::fwrite(b.data(), 1, b.size(), f) == b.size());
     }
@@ -78,7 +78,7 @@ struct writer {
             }
         }
     }
-    void rows(const std::vector<std::vector<uint8_t>> & layers) {
+    template <typename R> void rows(const std::vector<R> & layers) {
         put<uint32_t>((uint32_t) layers.size());
         for (const auto & layer : layers) {
             bytes(layer);
@@ -102,7 +102,7 @@ struct reader {
     }
     // one layer's bytes, refused unless the file says exactly `expect` (from this memory's geometry): no buffer is ever
     // sized from a length the file claims, so a truncated or foreign file allocates nothing (Codex on #155)
-    bool bytes(std::vector<uint8_t> & out, size_t expect) {
+    template <typename R> bool bytes(R & out, size_t expect) {
         const uint64_t n = get<uint64_t>();
         if (!ok || n != expect) {
             return false;
@@ -112,7 +112,7 @@ struct reader {
         return ok;
     }
     // every layer, each the length `expect` names; a file with another layer count is not this memory's
-    bool rows(std::vector<std::vector<uint8_t>> & out, const std::vector<size_t> & expect) {
+    template <typename R> bool rows(std::vector<R> & out, const std::vector<size_t> & expect) {
         const uint32_t n = get<uint32_t>();
         if (!ok || n != expect.size()) {
             return false;
@@ -155,6 +155,7 @@ struct closes {
 
 int32_t llama_persona_write_file(const llama_persona * persona, const char * path, uint64_t generation) {
     const auto & b = persona->blocks;
+    b.pending.settle(); // her rows are read below: her queued copies land first
     if (!b.owned) {
         return (int32_t) llama_persona_move::file_mismatch; // never saved: these blocks hold nothing of hers to write
     }
@@ -296,7 +297,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     for (size_t i = 0; i < g.v_row.size(); ++i) {
         v_bytes[i] = g.v_row[i] * n_rows;
     }
-    std::vector<std::vector<uint8_t>> k, v, rs_r, rs_s;
+    std::vector<llama_persona_rows> k, v, rs_r, rs_s;
     const bool rows_here = rows_in == ROWS_IN_RECORD;
     if (!r.ok || (rows_here && (!r.rows(k, k_bytes) || !r.rows(v, v_bytes)))) {
         return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
@@ -346,7 +347,9 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
             restored.seq_add(c.i, seq);
         }
     }
+    b.pending.settle(); // her rows are replaced below: none of her old ones may still be in flight
     b.kv.n_rows = n_rows;
+    b.kv.rows_id = 0;   // written by the CPU: no stream holds these rows
     if (b.kv.storage.held()) {
         // the Core's pointer move: her rows land in her own storage, one transfer per layer
         for (size_t i = 0; i < k.size(); ++i) {
@@ -475,7 +478,7 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
     const auto & g = b.geometry;
     const std::vector<size_t> r_bytes = has_state ? g.r_bytes : std::vector<size_t>(g.r_bytes.size(), 0);
     const std::vector<size_t> s_bytes = has_state ? g.s_bytes : std::vector<size_t>(g.s_bytes.size(), 0);
-    std::vector<std::vector<uint8_t>> rs_r, rs_s;
+    std::vector<llama_persona_rows> rs_r, rs_s;
     if (!r.rows(rs_r, r_bytes) || !r.rows(rs_s, s_bytes)) {
         return r.ok ? mismatch : (int32_t) llama_persona_move::io_error;
     }

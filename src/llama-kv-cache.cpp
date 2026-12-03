@@ -436,6 +436,7 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
 }
 
 void llama_kv_cache::clear(bool data) {
+    persona_rewritten(n_stream); // Continuum
     for (uint32_t s = 0; s < n_stream; ++s) {
         v_cells[s].reset();
         v_heads[s] = 0;
@@ -885,6 +886,9 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
 
     auto * sched = lctx->get_sched();
 
+    for (size_t i = 0; i < sc_info.sdst.size(); ++i) { persona_rewritten(sc_info.sdst[i]); } // Continuum
+    if (do_shift) { persona_rewritten(n_stream); } // Continuum
+
     if (!sc_info.empty()) {
         assert(n_stream > 1 && "stream copy should never happen with a single stream");
 
@@ -1160,6 +1164,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
 void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch) {
     const llama_kv_settle_on_return settle{ v_cells };
+    persona_written(sinfo); // Continuum
     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
     if (other) {
         return;
@@ -2754,6 +2759,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
 }
 
 bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo) {
+    persona_rewritten(strm); // Continuum
     auto & cells = v_cells[strm];
 
     // batch the scatter reads per contiguous run of destination indices

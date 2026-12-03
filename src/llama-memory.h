@@ -230,6 +230,9 @@ struct llama_memory_i {
         (void) blocks; (void) base; (void) bytes;
         return llama_persona_move::unsupported;
     }
+    // Continuum: how a mind's rows move when she has no storage the memory can view (llama-persona-rows.h); the
+    // context's own copier, set once before its first move
+    virtual void persona_copy_with(const llama_persona_copier * copier) { (void) copier; }
     virtual void persona_commit_save(llama_seq_id seq_id, llama_persona_blocks & out) { (void) seq_id; (void) out; }
     virtual void persona_commit_load(llama_seq_id seq_id, llama_persona_slot & slot, llama_persona_blocks & in) {
         (void) seq_id; (void) slot; (void) in;
