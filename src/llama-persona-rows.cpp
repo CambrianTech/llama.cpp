@@ -204,11 +204,14 @@ void llama_persona_copier::build(const std::vector<ggml_backend_ptr> & backends)
         if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
             continue;
         }
-        ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
-        if (host == nullptr) {
+        if (ggml_backend_dev_host_buffer_type(dev) == nullptr) {
             continue; // a device without pinned host memory (Metal: it views host memory, so minds move by pointer)
         }
-        pinned = pinned ? pinned : host;
+        // Her rows are NOT held in the device's pinned memory: `pinned` stays null, so rows are ordinary host memory and
+        // copies are synchronous. Measured on the 5090 (Codex, #2507, 2026-12-03): per-mind pinned rows grown to twice
+        // their size pinned ~2 GB a mind outside every budget; the host fell to 311 MiB available (6,290 on the
+        // baseline), page-ins rose 4x, and one move in of 1.09 GB took 26.7 s. Pinned memory comes back only as one
+        // bounded staging ring claimed through the memory governor, never as per-mind rows.
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
         const auto * timing = reg ? (const ggml_backend_timed_events_i *) ggml_backend_reg_get_proc_address(reg, GGML_BACKEND_TIMED_EVENTS_PROC) : nullptr;
         queues_by_device.push_back({ dev, backend.get(), timing });

@@ -2,8 +2,8 @@
 
 // Continuum fork (UNIFIED-PAGING.md, "A mind's memory": the Dedicated adapter). On a device that cannot view host memory
 // (a discrete GPU), a parked mind's rows live in host memory and move by copy. Three objects own that:
-// - llama_persona_rows: her rows of one tensor, in one host buffer of the device's pinned type (full-rate DMA, no driver
-//   bounce through pageable memory), growing in place so rows already saved stay where they are;
+// - llama_persona_rows: her rows of one tensor, in one host buffer (ordinary memory: per-mind pinned rows were measured
+//   to starve the host, see llama_persona_copier::build), growing in place so rows already saved stay where they are;
 // - llama_persona_pending: what a move of hers left queued on a device, owned by her blocks, settled only before the
 //   CPU reads, grows or frees her rows;
 // - llama_persona_copier: how a row copy runs: on the tensor's own device queue, behind the compute already queued
