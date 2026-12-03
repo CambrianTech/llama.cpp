@@ -167,8 +167,9 @@ static void concat_copy(device const char * src, device char * dst, const int n,
         return;
     }
 
+    // 16-byte chunks move as uint4 whatever T is: AMD's compiler miscompiles 8x16-bit vectors
     constexpr int N = 16/sizeof(T);
-    typedef vec<T, N> T16;
+    typedef uint4 T16;
 
     device const T * x = (device const T *)src;
     device       T * y = (device       T *)dst;
@@ -314,7 +315,13 @@ kernel void kernel_concat_q(
 
         device block_q * y = (device block_q *)(dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1 + i0*args.nb0);
 
-        *y = *x;
+        // copy in units of the block's alignment: a whole-struct copy of a 2-byte aligned
+        // block (q4_0, q5_0, q8_0) miscompiles on AMD
+        typedef ushort unit;
+        static_assert(sizeof(block_q) % sizeof(unit) == 0, "block size must be a multiple of the copy unit");
+        for (int k = 0; k < (int) (sizeof(block_q)/sizeof(unit)); ++k) {
+            ((device unit *) y)[k] = ((device const unit *) x)[k];
+        }
     }
 }
 
