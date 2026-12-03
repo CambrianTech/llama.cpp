@@ -790,10 +790,14 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
 
     ggml_backend_metal_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
+    // a GPU with its own memory reads a buffer mapped from host memory across the bus on every use, so it
+    // takes no host pointers and the weights load into its memory
+    const bool unified = ggml_metal_device_get_props((ggml_metal_device_t) dev->context)->has_unified_memory;
+
     props->caps = {
         /* .async                = */ true,
         /* .host_buffer          = */ false,
-        /* .buffer_from_host_ptr = */ true,
+        /* .buffer_from_host_ptr = */ unified,
         /* .events               = */ true,
         /* .mmap_support         = */ true,
     };
