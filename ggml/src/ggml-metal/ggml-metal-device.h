@@ -320,6 +320,7 @@ struct ggml_metal_device_props {
     bool has_tensor;
     bool use_residency_sets;
     bool use_shared_buffers;
+    bool is_integrated;   // a low-power GPU beside a discrete one: used only when chosen, or when nothing else is there
 
     enum ggml_metal_device_id device_id;
     int gpu_family;
@@ -332,10 +333,15 @@ typedef struct ggml_metal_event * ggml_metal_event_t;
 void ggml_metal_event_encode_signal(ggml_metal_event_t ev, ggml_metal_cmd_buf_t cmd_buf);
 void ggml_metal_event_encode_wait  (ggml_metal_event_t ev, ggml_metal_cmd_buf_t cmd_buf);
 
-ggml_metal_device_t ggml_metal_device_init(int device, int n_devices);
+// the physical GPUs, the system default first
+int ggml_metal_device_count_phys(void);
+
+// `device` is the backend device index; `phys` the physical GPU it runs on; `n_devices` the virtual
+// devices emulated on that GPU (GGML_METAL_DEVICES)
+ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices);
 void ggml_metal_device_free(ggml_metal_device_t dev);
 
-ggml_metal_device_t ggml_metal_device_get(int device, int n_devices);
+ggml_metal_device_t ggml_metal_device_get(int device, int phys, int n_devices);
 
 void * ggml_metal_device_get_obj  (ggml_metal_device_t dev); // id<MTLDevice>
 void * ggml_metal_device_get_queue(ggml_metal_device_t dev); // id<MTLCommandQueue>
