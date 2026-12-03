@@ -6697,3 +6697,21 @@ int32_t mtmd_audio_stream_moshi::step(llama_token last_token) {
     }
     return 1;
 }
+
+#include "mtmd-quote.h" // its C declaration, so the definition below has C linkage
+
+// Continuum fork (card ea0cc485): a projector bound for COUNTING. mtmd_tokenize runs its real
+// preprocessing and slicing on placeholder bitmaps (data == nullptr, see mtmd_bitmap_init), so a
+// request's tokens are known before any server sees it; no projector weight is allocated and nothing
+// can be encoded. The text model may itself be unallocated (its vocabulary and hparams are what the
+// tokenizer reads).
+mtmd_context * mtmd_init_for_counting(const char * mmproj_fname,
+        const struct llama_model * text_model,
+        const struct mtmd_context_params ctx_params) {
+    try {
+        return new mtmd_context(mmproj_fname, text_model, ctx_params, /* no_alloc */ true);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: error: %s\n", __func__, e.what());
+        return nullptr;
+    }
+}

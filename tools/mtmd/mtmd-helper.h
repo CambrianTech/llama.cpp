@@ -572,3 +572,6 @@ struct mtmd_helper_video_seq {
 #endif
 
 #endif
+
+// Continuum fork (card ea0cc485): the projector quote, beside the helpers its callers bind.
+#include "mtmd-quote.h"
