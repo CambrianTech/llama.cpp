@@ -32,6 +32,14 @@
 
 namespace {
 
+// A spawned GPU monitor must never keep a record open after the owner closes it for rename.
+#ifdef _WIN32
+constexpr const char * record_write_mode = "wbN";
+constexpr const char * record_read_mode  = "rbN";
+#else
+constexpr const char * record_write_mode = "wb";
+constexpr const char * record_read_mode  = "rb";
+#endif
 constexpr uint32_t MAGIC   = 0x31425043; // "CPB1"
 // 2: the stop's generation, and where her attention rows are (in her attached storage, or in this record).
 // 1 is read as a record holding her rows with no generation: the one migration of minds a format-1 stop preserved.
@@ -203,7 +211,7 @@ int32_t llama_persona_write_file(const llama_persona * persona, const char * pat
     }
     const std::string tmp = std::string(path) + ".tmp";
     b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
-    std::FILE * f = std::fopen(tmp.c_str(), "wb");
+    std::FILE * f = std::fopen(tmp.c_str(), record_write_mode);
     if (f == nullptr) {
         return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
@@ -277,7 +285,7 @@ int32_t llama_persona_write_file(const llama_persona * persona, const char * pat
 int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint64_t generation) {
     auto & b = persona->blocks;
     b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
-    std::FILE * f = std::fopen(path, "rb");
+    std::FILE * f = std::fopen(path, record_read_mode);
     if (f == nullptr) {
         return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
@@ -455,7 +463,7 @@ static int32_t checkpoint_write_file(const llama_persona * persona, const llama_
     }
     const std::string tmp = std::string(path) + ".tmp";
     b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
-    std::FILE * f = std::fopen(tmp.c_str(), "wb");
+    std::FILE * f = std::fopen(tmp.c_str(), record_write_mode);
     if (f == nullptr) {
         return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
@@ -483,7 +491,7 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
         return (int32_t) llama_persona_move::file_mismatch; // her record was not read back: nothing to bind it to
     }
     b.io_failed = { LLAMA_PERSONA_IO_NONE, 0 };
-    std::FILE * f = std::fopen(path, "rb");
+    std::FILE * f = std::fopen(path, record_read_mode);
     if (f == nullptr) {
         return io_failed(b, LLAMA_PERSONA_IO_OPEN, errno);
     }
