@@ -60,6 +60,8 @@ llama_persona_move llama_context::persona_save(llama_seq_id seq_id, llama_person
     out.pending.settle();
     out.moved = {};
     out.moved.waited = out.pending.waits() - waits_before;
+    out.moved.move = ++out.moves;
+    out.pending.begin(out.moved.move, true);
     const llama_persona_move checked = memory->persona_check_save(seq_id, out);
     if (checked != llama_persona_move::done) {
         return checked;
@@ -86,6 +88,8 @@ llama_persona_move llama_context::persona_load(llama_seq_id seq_id, uint32_t str
     fences.before_cpu_all(memory->persona_load_access(in));
     llama_persona_slot slot;
     in.moved = {};
+    in.moved.move = ++in.moves;
+    in.pending.begin(in.moved.move, false);
     const llama_persona_move checked = memory->persona_check_load(seq_id, stream, in, slot);
     if (checked != llama_persona_move::done) {
         return checked;
@@ -226,7 +230,23 @@ llama_pos llama_persona_checkpoint_pos(const llama_persona_checkpoint * checkpoi
 
 llama_persona_traffic_receipt llama_persona_last_move(const llama_persona * persona) {
     const auto & m = persona->blocks.moved;
-    return { m.kv, m.rs, m.kept_rows, m.waited };
+    return { m.kv, m.rs, m.kept_rows, m.waited, m.move };
+}
+
+size_t llama_persona_take_move_times(const llama_persona * persona, llama_persona_move_time_receipt * out, size_t cap) {
+    llama_persona_move_time got[8];
+    size_t n = 0;
+    while (n < cap) {
+        const size_t k = persona->blocks.pending.take(got, std::min(cap - n, (size_t) 8));
+        if (k == 0) {
+            break;
+        }
+        for (size_t i = 0; i < k; ++i) {
+            out[n + i] = { got[i].move, got[i].out, got[i].device_us, got[i].legs, got[i].timed };
+        }
+        n += k;
+    }
+    return n;
 }
 
 bool llama_persona_settle(const llama_persona * persona) {

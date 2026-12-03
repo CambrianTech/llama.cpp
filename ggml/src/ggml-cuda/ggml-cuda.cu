@@ -3,6 +3,7 @@
 #include "ggml-backend-impl.h"
 
 #include "ggml-cuda/allreduce.cuh"
+#include "ggml-cuda/timed-events.cuh"
 #include "ggml-cuda/common.cuh"
 #include "ggml-cuda/graph.cuh"
 #include "ggml-cuda/acc.cuh"
@@ -7109,7 +7110,7 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_moe_gather_entry") == 0) {
         return (void *)ggml_backend_cuda_moe_gather_entry;
     }
-    return nullptr;
+    return ggml_cuda_continuum_proc(name); // Continuum: timed events (timed-events.cu)
 }
 
 static const ggml_backend_reg_i ggml_backend_cuda_reg_interface = {

@@ -1072,11 +1072,26 @@ extern "C" {
         uint64_t rs_bytes;
         uint64_t kept_rows;
         uint64_t waited;
+        uint64_t move; // which of her moves (counted from 1): what a later device-time receipt names
     };
     LLAMA_API struct llama_persona_traffic_receipt llama_persona_last_move(const struct llama_persona * persona);
     // Wait until her last move's queued copies have landed (nothing when they have, or when it queued none): the
     // completion a receipt's time is measured to, apart from the enqueue. Returns whether it had to wait.
     LLAMA_API bool llama_persona_settle(const struct llama_persona * persona);
+    // Device time of her moves whose copies have landed, oldest first, read without waiting and removed (up to `cap`);
+    // returns how many. Each names its move and direction; `device_us` is the longest of its backends' copy time
+    // (backends overlap, so never a sum); `timed` is false where a backend queued her copies but cannot time them. A move
+    // that queued no copy (by pointer, or synchronous copies, whose own wall time is their cost) has no receipt here.
+    // A move still in flight is reported by a later call, or never if she is
+    // freed first: the caller counts the moves it never heard about.
+    struct llama_persona_move_time_receipt {
+        uint64_t move;
+        bool     out;
+        uint64_t device_us;
+        uint32_t legs;
+        bool     timed;
+    };
+    LLAMA_API size_t llama_persona_take_move_times(const struct llama_persona * persona, struct llama_persona_move_time_receipt * out, size_t cap);
 
     struct llama_persona_checkpoint;
     LLAMA_API struct llama_persona_checkpoint * llama_persona_checkpoint_init(void);

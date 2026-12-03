@@ -51,17 +51,20 @@ void llama_persona_rows::swap(llama_persona_rows & other) noexcept {
 }
 
 llama_persona_pending::llama_persona_pending(llama_persona_pending && other) noexcept
-    : marks(std::move(other.marks)), n_copies(other.n_copies), n_waits(other.n_waits) {
-    other.marks.clear();
+    : in_flight(std::move(other.in_flight)), times(std::move(other.times)), n_copies(other.n_copies), n_waits(other.n_waits) {
+    other.in_flight.clear();
+    other.times.clear();
 }
 
 llama_persona_pending & llama_persona_pending::operator=(llama_persona_pending && other) noexcept {
     if (this != &other) {
         release();
-        marks = std::move(other.marks);
-        n_copies = other.n_copies;
-        n_waits = other.n_waits;
-        other.marks.clear();
+        in_flight = std::move(other.in_flight);
+        times     = std::move(other.times);
+        n_copies  = other.n_copies;
+        n_waits   = other.n_waits;
+        other.in_flight.clear();
+        other.times.clear();
     }
     return *this;
 }
@@ -71,57 +74,126 @@ llama_persona_pending::~llama_persona_pending() {
 }
 
 void llama_persona_pending::release() {
-    settle();
-    for (auto & m : marks) {
-        if (m.event) {
-            ggml_backend_event_free(m.event);
-        }
-    }
-    marks.clear();
+    settle(); // every queued copy lands before her rows can be freed
+    times.clear();
 }
 
-void llama_persona_pending::queued(ggml_backend_t backend) {
+void llama_persona_pending::begin(uint64_t id, bool out) {
+    harvest();
+    move m;
+    m.id  = id;
+    m.out = out;
+    in_flight.push_back(std::move(m));
+}
+
+void llama_persona_pending::before_copy(ggml_backend_t backend, const ggml_backend_timed_events_i * timing) {
     n_copies += 1;
-    for (auto & m : marks) {
-        if (m.backend == backend) {
-            m.queued = true;
+    if (in_flight.empty() || in_flight.back().sealed) {
+        begin(0, false); // a copy outside a begun move: kept as move 0, never lost from the settle
+    }
+    move & m = in_flight.back();
+    for (const leg & l : m.legs) {
+        if (l.backend == backend) {
             return;
         }
     }
-    mark m;
-    m.backend = backend;
-    m.event = ggml_backend_event_new(ggml_backend_get_device(backend)); // made once per backend she copies on
-    m.queued = true;
-    marks.push_back(m);
+    leg l;
+    l.backend = backend;
+    l.timing  = timing;
+    if (timing != nullptr) {
+        l.start = timing->event_new_timed(backend);
+        ggml_backend_event_record(l.start, backend); // before her first copy on this queue
+    }
+    m.legs.push_back(l);
 }
 
 void llama_persona_pending::seal() {
-    for (auto & m : marks) {
-        if (!m.queued) {
-            continue;
+    if (in_flight.empty() || in_flight.back().sealed) {
+        return;
+    }
+    move & m = in_flight.back();
+    if (m.legs.empty()) {
+        in_flight.pop_back(); // a move that queued nothing (by pointer, or synchronous copies): nothing to time
+        return;
+    }
+    for (leg & l : m.legs) {
+        l.end = l.timing ? l.timing->event_new_timed(l.backend) : ggml_backend_event_new(ggml_backend_get_device(l.backend));
+        if (l.end != nullptr) {
+            ggml_backend_event_record(l.end, l.backend);
         }
-        if (m.event) {
-            ggml_backend_event_record(m.event, m.backend);
+    }
+    m.sealed = true;
+}
+
+bool llama_persona_pending::landed(const move & m) const {
+    if (!m.sealed) {
+        return false;
+    }
+    for (const leg & l : m.legs) {
+        if (l.timing == nullptr || l.end == nullptr || !l.timing->event_done(l.end)) {
+            return false; // a backend that cannot say without waiting is read at the settle
         }
-        m.queued = false;
-        m.sealed = true;
+    }
+    return true;
+}
+
+void llama_persona_pending::land(move & m) const {
+    llama_persona_move_time t { m.id, m.out, 0, (uint32_t) m.legs.size(), true };
+    for (leg & l : m.legs) {
+        uint64_t us = 0;
+        if (l.timing != nullptr && l.start != nullptr && l.end != nullptr && l.timing->elapsed_us(l.start, l.end, &us)) {
+            t.device_us = std::max(t.device_us, us); // her copies on different backends overlap: the longest, never a sum
+        } else {
+            t.timed = false;
+        }
+        if (l.start) { ggml_backend_event_free(l.start); }
+        if (l.end)   { ggml_backend_event_free(l.end); }
+        l.start = l.end = nullptr;
+    }
+    times.push_back(t);
+}
+
+void llama_persona_pending::harvest() const {
+    while (!in_flight.empty() && landed(in_flight.front())) {
+        land(in_flight.front());
+        in_flight.erase(in_flight.begin());
     }
 }
 
 void llama_persona_pending::settle() const {
-    for (auto & m : marks) {
-        if (!m.sealed && !m.queued) {
-            continue;
+    for (move & m : in_flight) {
+        bool waited = false;
+        for (leg & l : m.legs) {
+            const bool done = m.sealed && l.end != nullptr && l.timing != nullptr && l.timing->event_done(l.end);
+            if (done) {
+                continue;
+            }
+            if (m.sealed && l.end != nullptr) {
+                ggml_backend_event_synchronize(l.end);
+            } else {
+                ggml_backend_synchronize(l.backend); // no event, or copies queued past the last seal
+            }
+            waited = true;
         }
-        if (m.event && !m.queued) {
-            ggml_backend_event_synchronize(m.event);
-        } else {
-            ggml_backend_synchronize(m.backend); // no event, or copies queued past the last seal: the backend's own wait
+        n_waits += waited ? 1 : 0;
+        if (!m.sealed) {
+            for (leg & l : m.legs) {
+                if (l.start) { ggml_backend_event_free(l.start); }
+                l.start = nullptr;
+                l.timing = nullptr; // landed, but with no end event its device time is unknown
+            }
         }
-        m.queued = false;
-        m.sealed = false;
-        n_waits += 1;
+        land(m);
     }
+    in_flight.clear();
+}
+
+size_t llama_persona_pending::take(llama_persona_move_time * out, size_t cap) const {
+    harvest();
+    const size_t n = std::min(cap, times.size());
+    std::copy(times.begin(), times.begin() + n, out);
+    times.erase(times.begin(), times.begin() + n);
+    return n;
 }
 
 void llama_persona_copier::build(const std::vector<ggml_backend_ptr> & backends) {
@@ -137,46 +209,55 @@ void llama_persona_copier::build(const std::vector<ggml_backend_ptr> & backends)
             continue; // a device without pinned host memory (Metal: it views host memory, so minds move by pointer)
         }
         pinned = pinned ? pinned : host;
-        queues_by_device.push_back({ dev, backend.get() });
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+        const auto * timing = reg ? (const ggml_backend_timed_events_i *) ggml_backend_reg_get_proc_address(reg, GGML_BACKEND_TIMED_EVENTS_PROC) : nullptr;
+        queues_by_device.push_back({ dev, backend.get(), timing });
     }
     ready = true;
 }
 
-ggml_backend_t llama_persona_copier::backend_for(const ggml_tensor * t) const {
+const llama_persona_copier::on_device * llama_persona_copier::device_for(const ggml_tensor * t) const {
     if (t == nullptr || t->buffer == nullptr) {
         return nullptr;
     }
     ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
     for (const auto & q : queues_by_device) {
         if (q.device == dev) {
-            return q.backend;
+            return &q;
         }
     }
     return nullptr;
+}
+
+ggml_backend_t llama_persona_copier::backend_for(const ggml_tensor * t) const {
+    const on_device * q = device_for(t);
+    return q ? q->backend : nullptr;
 }
 
 void llama_persona_copier::get(const ggml_tensor * t, void * dst, size_t offset, size_t size, llama_persona_pending & pending) const {
     if (size == 0) {
         return;
     }
-    ggml_backend_t backend = pinned ? backend_for(t) : nullptr;
-    if (backend == nullptr) {
+    const on_device * q = pinned ? device_for(t) : nullptr;
+    if (q == nullptr) {
         ggml_backend_tensor_get(t, dst, offset, size);
         return;
     }
+    ggml_backend_t backend = q->backend;
+    pending.before_copy(backend, q->timing);
     ggml_backend_tensor_get_async(backend, t, dst, offset, size);
-    pending.queued(backend);
 }
 
 void llama_persona_copier::set(ggml_tensor * t, const void * src, size_t offset, size_t size, llama_persona_pending & pending) const {
     if (size == 0) {
         return;
     }
-    ggml_backend_t backend = pinned ? backend_for(t) : nullptr;
-    if (backend == nullptr) {
+    const on_device * q = pinned ? device_for(t) : nullptr;
+    if (q == nullptr) {
         ggml_backend_tensor_set(t, src, offset, size);
         return;
     }
+    ggml_backend_t backend = q->backend;
+    pending.before_copy(backend, q->timing);
     ggml_backend_tensor_set_async(backend, t, src, offset, size);
-    pending.queued(backend);
 }

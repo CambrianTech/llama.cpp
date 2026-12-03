@@ -12,6 +12,7 @@
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
+#include "ggml-backend-timing.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,17 @@ private:
     size_t                  n = 0;
 };
 
+// One move's device time, read once its copies landed: which move (her blocks' count of moves), which way, and the
+// device time of its copies on the backend they took longest on (copies on different backends overlap, so they are
+// never summed). `legs`: backends its copies went to; `timed`: false when a backend could not time its copies.
+struct llama_persona_move_time {
+    uint64_t move;
+    bool     out;
+    uint64_t device_us;
+    uint32_t legs;
+    bool     timed;
+};
+
 class llama_persona_pending {
 public:
     llama_persona_pending() = default;
@@ -54,29 +66,45 @@ public:
     llama_persona_pending & operator=(const llama_persona_pending &) = delete;
     ~llama_persona_pending();
 
-    // A copy of hers was queued on `backend`.
-    void queued(ggml_backend_t backend);
+    // A move of hers begins: her copies until the next seal are this move's.
+    void begin(uint64_t move, bool out);
+    // A copy of hers is about to be queued on `backend` (`timing`: its timed events, or nullptr).
+    void before_copy(ggml_backend_t backend, const struct ggml_backend_timed_events_i * timing);
     // The move's copies are all queued: one event after them on each backend they went to.
     void seal();
-    // The CPU is about to read, grow or free her rows: waits for her sealed copies, and for nothing once they landed.
-    void settle() const; // a wait, not a change to what she holds: callable where her blocks are only read
+    // The CPU is about to read, grow or free her rows: waits for every move of hers still in flight, and for nothing
+    // once they landed; their device times are kept for `take`.
+    void settle() const;
+    // Moves whose copies landed, read without waiting (backends that can say so); the rest stay in flight.
+    void harvest() const;
+    // Up to `cap` landed moves' device times, oldest first, removed from here; returns how many.
+    size_t take(llama_persona_move_time * out, size_t cap) const;
 
     // Receipts: copies queued, and settles that had to wait.
     uint64_t copies() const { return n_copies; }
     uint64_t waits()  const { return n_waits; }
 
 private:
-    struct mark {
-        ggml_backend_t       backend  = nullptr;
-        ggml_backend_event_t event    = nullptr; // nullptr: the backend has no events, so a settle waits on it whole
-        bool                 queued   = false;   // copies queued since the last seal
-        bool                 sealed   = false;   // an event recorded after them that a settle has not waited on
+    struct leg {
+        ggml_backend_t                            backend = nullptr;
+        const struct ggml_backend_timed_events_i * timing  = nullptr;
+        ggml_backend_event_t                      start   = nullptr; // timed, recorded before her first copy here
+        ggml_backend_event_t                      end     = nullptr; // recorded at the seal (nullptr: no events)
     };
+    struct move {
+        uint64_t         id     = 0;
+        bool             out    = false;
+        bool             sealed = false;
+        std::vector<leg> legs;
+    };
+    void land(move & m) const;     // its events have completed: its time recorded, its events released
+    bool landed(const move & m) const; // every leg's end reports done, without waiting
     void release();
 
-    mutable std::vector<mark> marks;
-    uint64_t                  n_copies = 0;
-    mutable uint64_t          n_waits  = 0;
+    mutable std::vector<move>                    in_flight; // the last one may be unsealed (the current move)
+    mutable std::vector<llama_persona_move_time> times;
+    uint64_t                                     n_copies = 0;
+    mutable uint64_t                             n_waits  = 0;
 };
 
 class llama_persona_copier {
@@ -98,9 +126,11 @@ private:
     ggml_backend_t backend_for(const ggml_tensor * t) const;
 
     struct on_device {
-        ggml_backend_dev_t device;
-        ggml_backend_t     backend;
+        ggml_backend_dev_t                         device;
+        ggml_backend_t                             backend;
+        const struct ggml_backend_timed_events_i * timing; // its timed events, or nullptr
     };
+    const on_device * device_for(const ggml_tensor * t) const;
     std::vector<on_device>     queues_by_device;
     ggml_backend_buffer_type_t pinned = nullptr;
     bool                       ready  = false;

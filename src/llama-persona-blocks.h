@@ -126,6 +126,7 @@ struct llama_persona_traffic {
     uint64_t rs        = 0; // recurrent rows copied
     uint64_t kept_rows = 0; // attention rows a save did not copy: the stream still held them as she was loaded
     uint64_t waited    = 0; // backends this move waited on for her previous move's copies (0: they had landed)
+    uint64_t move      = 0; // which of her moves this is (her blocks count them from 1): what its device time names
 };
 
 struct llama_persona_blocks {
@@ -151,6 +152,7 @@ struct llama_persona_blocks {
     llama_kv_stream_blocks kv;
     llama_rs_seq_blocks    rs;
     llama_persona_traffic  moved; // her last move's copies (reset as each save or load begins)
+    uint64_t               moves = 0; // her moves so far
 
     llama_persona_blocks() = default;
     llama_persona_blocks(llama_persona_blocks &&) noexcept = default;

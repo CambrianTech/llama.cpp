@@ -590,6 +590,14 @@ int main(int argc, char ** argv) {
                     (unsigned long long) full.kv_bytes, (unsigned long long) full.kept_rows,
                     (unsigned long long) none.kv_bytes, (unsigned long long) none.kept_rows,
                     (unsigned long long) one.kv_bytes, (unsigned long long) one.kept_rows, (unsigned long long) one.rs_bytes);
+            require(full.move > 0 && none.move == full.move + 2 && one.move == full.move + 4, "her moves are numbered in order (save, bind, save, bind, save)");
+            llama_persona_move_time_receipt times[8];
+            const size_t n_times = llama_persona_take_move_times(p, times, 8);
+            for (size_t i = 0; i < n_times; ++i) {
+                fprintf(stderr, "move %llu %s: device %llu us over %u backends%s\n", (unsigned long long) times[i].move, times[i].out ? "out" : "in",
+                        (unsigned long long) times[i].device_us, times[i].legs, times[i].timed ? "" : " (untimed)");
+            }
+            fprintf(stderr, "device-timed moves: %zu (none where copies are synchronous)\n", n_times);
             require(full.kept_rows == 0 && full.kv_bytes > 0, "a first save copies every row");
             require(none.kv_bytes == 0 && none.kept_rows > 0, "a save with nothing written copies no attention row");
             require(one.kv_bytes > 0 && one.kv_bytes < full.kv_bytes && one.kept_rows > 0, "a save after one token copies only past what she was loaded with");
