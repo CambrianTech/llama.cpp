@@ -3,6 +3,7 @@
 #include "server-common.h"
 #include "server-task.h"
 
+#include <functional>
 #include <list>
 #include <memory>
 #include <vector>
@@ -101,7 +102,16 @@ struct server_prompt_cache {
     // in tokens, 0 = no limit
     size_t limit_tokens = 0;
 
+    // Continuum fork (card ea0cc485): the live slots' checkpoints count against limit_size with the
+    // cached prompts, one host budget for prefix reuse. The server context lists them here; a
+    // checkpoint a cached prompt shares with a live slot is counted once (`held`).
+    std::function<void(const std::function<void(const common_prompt_checkpoint &)> &)> for_each_live_checkpoint;
+
     size_t size() const;
+
+    // every byte held for prefix reuse: the cached prompts' states and each distinct checkpoint,
+    // cached or live, once
+    size_t held() const;
 
     size_t n_tokens() const;
 

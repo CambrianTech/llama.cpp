@@ -1942,12 +1942,22 @@ private:
             SRV_TRC("%s", "use `--cache-ram 0` to disable the prompt cache\n");
 
             prompt_cache = std::make_unique<server_prompt_cache>(params_base.cache_ram_mib, n_ctx);
+            // the live slots' checkpoints share the budget with the cached prompts (card ea0cc485)
+            prompt_cache->for_each_live_checkpoint = [this](const std::function<void(const common_prompt_checkpoint &)> & add) {
+                for (const auto & slot : slots) {
+                    for (const auto & ckpt : slot.prompt.checkpoints) {
+                        add(*ckpt);
+                    }
+                }
+            };
         } else {
             SRV_TRC("%s", "prompt cache is disabled - use `--cache-ram N` to enable it\n");
         }
         SRV_TRC("%s", "for more info see https://github.com/ggml-org/llama.cpp/pull/16391\n");
 
-        if (params_base.n_ctx_checkpoints > 0) {
+        if (params_base.n_ctx_checkpoints < 0) {
+            SRV_TRC("%s", "context checkpoints bounded by bytes: they share --cache-ram with the cached prompts\n");
+        } else if (params_base.n_ctx_checkpoints > 0) {
             if (params_base.checkpoint_min_step < 0) {
                 SRV_TRC("context checkpoints enabled, max = %d, min spacing = each prompt over %d\n",
                         params_base.n_ctx_checkpoints, params_base.n_ctx_checkpoints);
@@ -3024,10 +3034,43 @@ private:
         if (params_base.checkpoint_min_step >= 0) {
             return params_base.checkpoint_min_step;
         }
+        if (checkpoints_by_bytes()) {
+            // as many as this slot's share of the budget holds at the size of its last checkpoint;
+            // before its first there is no size, and no spacing to impose
+            const size_t per = next_checkpoint_bytes(slot);
+            if (per == 0 || !prompt_cache || slots.empty()) {
+                return 0;
+            }
+            const int64_t count = std::max<int64_t>(1, (int64_t) (prompt_cache->limit_size / slots.size() / per));
+            return (slot.task->n_tokens() + count - 1) / count;
+        }
         if (params_base.n_ctx_checkpoints <= 0) {
             return 0;
         }
         return (slot.task->n_tokens() + params_base.n_ctx_checkpoints - 1) / params_base.n_ctx_checkpoints;
+    }
+
+    // Continuum fork (card ea0cc485): `--ctx-checkpoints -1` bounds checkpoints by bytes, not a count.
+    // Live checkpoints share `--cache-ram` with the cached prompts (server_prompt_cache::held); the
+    // next one is priced at the slot's last (a checkpoint's size is the model's partial state, the
+    // same each time).
+    bool checkpoints_by_bytes() const {
+        return params_base.n_ctx_checkpoints < 0;
+    }
+
+    size_t next_checkpoint_bytes(const server_slot & slot) const {
+        return slot.prompt.checkpoints.empty() ? 0 : slot.prompt.checkpoints.back()->size();
+    }
+
+    bool over_checkpoint_bytes(const server_slot & slot) const {
+        return prompt_cache && prompt_cache->held() + next_checkpoint_bytes(slot) > prompt_cache->limit_size;
+    }
+
+    // the list has no room for one more: by count, or by bytes
+    bool checkpoints_full(const server_slot & slot) const {
+        return checkpoints_by_bytes()
+            ? over_checkpoint_bytes(slot)
+            : slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints;
     }
 
     enum class checkpoint_kind { prompt, speculative };
@@ -3086,7 +3129,7 @@ private:
         const int64_t step = checkpoint_step(slot);
         int64_t last = -1;
         for (auto it = slot.prompt.checkpoints.begin();
-                slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints &&
+                checkpoints_full(slot) &&
                 it != slot.prompt.checkpoints.end(); ) {
             const auto & cur = **it;
             if (cur.id_task != id_task && last >= 0 && cur.n_tokens <= last + step) {
@@ -3099,6 +3142,27 @@ private:
 
             last = cur.n_tokens;
             ++it;
+        }
+
+        if (checkpoints_by_bytes()) {
+            // one budget, one order: the cached prompts go first, oldest first; then her own
+            // checkpoints, her head kept (server-checkpoint-policy.h)
+            while (over_checkpoint_bytes(slot) && !prompt_cache->states.empty()) {
+                SLT_WRN(slot, "erasing a cached prompt to make room for a context checkpoint (size = %.3f MiB)\n",
+                        prompt_cache->states.front().size() / (1024.0 * 1024.0));
+                prompt_cache->states.pop_front();
+            }
+            while (over_checkpoint_bytes(slot) && slot.prompt.checkpoints.size() > 1) {
+                auto victim = checkpoint_to_evict(slot.prompt.checkpoints, slot.prompt.view_end);
+                SLT_WRN(slot, "erasing old context checkpoint for bytes (n_tokens = %" PRId64 ", size = %.3f MiB)\n",
+                        (*victim)->n_tokens, (float) (*victim)->size() / 1024 / 1024);
+                slot.prompt.checkpoints.erase(victim);
+            }
+            if (over_checkpoint_bytes(slot)) {
+                SLT_WRN(slot, "no room in --cache-ram for another context checkpoint (held %.3f MiB, limit %.3f MiB)\n",
+                        prompt_cache->held() / (1024.0 * 1024.0), prompt_cache->limit_size / (1024.0 * 1024.0));
+                return;
+            }
         }
 
         while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
@@ -3275,7 +3339,7 @@ private:
                 return 0;
             }
             checkpoints.push_back(std::move(ckpt));
-            if (checkpoints.size() > (size_t) params_base.n_ctx_checkpoints) {
+            if (!checkpoints_by_bytes() && checkpoints.size() > (size_t) params_base.n_ctx_checkpoints) {
                 checkpoints.pop_front();
             }
         }
@@ -5012,7 +5076,9 @@ private:
                         alora_disabled_id = enabled_loras[0];
                     }
 
-                    bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
+                    // by count, or by bytes when a host budget for prefix reuse was granted
+                    bool do_checkpoint = params_base.n_ctx_checkpoints > 0 ||
+                        (checkpoints_by_bytes() && prompt_cache && prompt_cache->limit_size > 0);
 
                     // make checkpoints only for completion tasks
                     do_checkpoint = do_checkpoint && slot.task->type == SERVER_TASK_TYPE_COMPLETION;

@@ -1,5 +1,7 @@
 #include "server-slot-sched.h"
 
+#include <unordered_set>
+
 #include "common.h"
 #include "llama.h"
 #include "log.h"
@@ -71,6 +73,26 @@ size_t server_prompt_cache::size() const {
     return res;
 }
 
+size_t server_prompt_cache::held() const {
+    std::unordered_set<const common_prompt_checkpoint *> seen;
+    size_t res = 0;
+    const auto add = [&](const common_prompt_checkpoint & ckpt) {
+        if (seen.insert(&ckpt).second) {
+            res += ckpt.size();
+        }
+    };
+    for (const auto & state : states) {
+        res += state.data.size();
+        for (const auto & ckpt : state.prompt.checkpoints) {
+            add(*ckpt);
+        }
+    }
+    if (for_each_live_checkpoint) {
+        for_each_live_checkpoint(add);
+    }
+    return res;
+}
+
 size_t server_prompt_cache::n_tokens() const {
     size_t res = 0;
 
@@ -122,7 +144,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
 
     if (limit_size > 0) {
         // make room before allocating the new vectors to avoid breaching the limit
-        while (!states.empty() && size() + state_size_new > limit_size) {
+        while (!states.empty() && held() + state_size_new > limit_size) {
             SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
                     states.front().size() / (1024.0 * 1024.0));
 
@@ -275,7 +297,7 @@ void server_prompt_cache::evict_lora(const llama_adapter_lora * adapter) {
 
 void server_prompt_cache::update() {
     if (limit_size > 0) {
-        while (!states.empty() && size() > limit_size) {
+        while (!states.empty() && held() > limit_size) {
             SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
 
             states.pop_front();
