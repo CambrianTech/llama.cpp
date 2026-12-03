@@ -24,7 +24,10 @@ kernel void kernel_mul_mm_tensor(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig [[threadgroup_position_in_grid]],
         ushort tiitg [[thread_index_in_threadgroup]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     using SA_4x4 = typename value_type_4x4<SA>::type;
     using SA_8x8 = typename value_type_8x8<SA>::type;
     using SB_2x4 = typename value_type_2x4<SB>::type;
@@ -163,8 +166,10 @@ kernel void kernel_mul_mm_id_tensor(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     using S0_4x4 = typename value_type_4x4<S0>::type;
     using S0_8x8 = typename value_type_8x8<S0>::type;
     using S1_2x4 = typename value_type_2x4<S1>::type;

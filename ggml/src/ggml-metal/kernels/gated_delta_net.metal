@@ -23,7 +23,10 @@ kernel void kernel_gated_delta_net_impl(
         device const char * n_rep,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 #define K   FC_gated_delta_net_K
@@ -114,7 +117,7 @@ kernel void kernel_gated_delta_net_impl(
                 }
             }
 
-            s_k = simd_sum(s_k);
+            s_k = vsimd_sum(tiisg, s_k);
 
             const float d = (v_t - s_k)*beta_t;
 
@@ -155,7 +158,7 @@ kernel void kernel_gated_delta_net_impl(
             }
         }
 
-        s_k = simd_sum(s_k);
+        s_k = vsimd_sum(tiisg, s_k);
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
@@ -168,7 +171,7 @@ kernel void kernel_gated_delta_net_impl(
             y += ls[j]*q_ptr[is];
         }
 
-        y = simd_sum(y);
+        y = vsimd_sum(tiisg, y);
 
         if (tx == 0) {
             dst_attn[t*args.ne21*S_v] = y*scale;
@@ -230,7 +233,10 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst_fuse,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 
@@ -278,13 +284,13 @@ kernel void kernel_gated_delta_net_impl(
             *ls *= exp(gt_ptr[tx]);
         }
 
-        const float s_k = simd_sum(dot(*ls, kt_ptr[tx]));
+        const float s_k = vsimd_sum(tiisg, dot(*ls, kt_ptr[tx]));
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
         *ls += kt_ptr[tx]*d;
 
-        const float y = simd_sum(dot(*ls, qt_ptr[tx]));
+        const float y = vsimd_sum(tiisg, dot(*ls, qt_ptr[tx]));
 
         if (tx == 0) {
             *dst_attn = y*scale;

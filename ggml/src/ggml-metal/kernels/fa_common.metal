@@ -45,7 +45,7 @@ void kernel_flash_attn_ext_impl(
         device       char * dst,
         threadgroup  half * shmem_f16,
         uint3   tgpig,
-        ushort  tiisg,
+        ggml_vlane  tiisg,
         ushort  sgitg) {
     using q4_t    = typename value_type_4   <q_t>::type;
     using q8x8_t  = typename value_type_8x8 <q_t>::type;
@@ -274,7 +274,7 @@ void kernel_flash_attn_ext_impl(
                     smax2 = max(smax2, sm2[j*SH + tiisg]);
                 }
 
-                smax2 = simd_max(smax2);
+                smax2 = vsimd_max(tiisg, smax2);
 
                 if (max(smax2[0], smax2[1]) <= -MAXHALF/2) {
                     // this barrier is important
@@ -308,12 +308,12 @@ void kernel_flash_attn_ext_impl(
                         q8x8_t mq;
 
                         FOR_UNROLL (short i = 0; i < DK8; ++i) {
-                            simdgroup_barrier(mem_flags::mem_none);
+                            vsimd_barrier(tiisg);
 
                             simdgroup_load(mk, pk + 8*i, NS10, 0, true);
                             simdgroup_load(mq, pq + 8*i, DK);
 
-                            simdgroup_barrier(mem_flags::mem_none);
+                            vsimd_barrier(tiisg);
 
                             simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
                         }
@@ -324,7 +324,7 @@ void kernel_flash_attn_ext_impl(
                         // note: too much unroll can tank the performance for large heads
                         #pragma unroll (MIN(DK8/2, 4*NSG))
                         for (short i = 0; i < DK8/2; ++i) {
-                            simdgroup_barrier(mem_flags::mem_none);
+                            vsimd_barrier(tiisg);
 
                             simdgroup_load(mq[0], pq + 0*8 + 16*i, DK);
                             simdgroup_load(mq[1], pq + 1*8 + 16*i, DK);
@@ -332,7 +332,7 @@ void kernel_flash_attn_ext_impl(
                             simdgroup_load(mk[0], pk + 0*8 + 16*i, NS10, 0, true);
                             simdgroup_load(mk[1], pk + 1*8 + 16*i, NS10, 0, true);
 
-                            simdgroup_barrier(mem_flags::mem_none);
+                            vsimd_barrier(tiisg);
 
                             simdgroup_multiply_accumulate(mqk, mq[0], mk[0], mqk);
                             simdgroup_multiply_accumulate(mqk, mq[1], mk[1], mqk);
@@ -365,7 +365,7 @@ void kernel_flash_attn_ext_impl(
                                 sk4x4[4*ty + tx] = tmp;
                             }
 
-                            simdgroup_barrier(mem_flags::mem_threadgroup);
+                            vsimd_barrier(tiisg);
 
                             FOR_UNROLL (short k = 0; k < 4; ++k) {
                                 k8x8_t mk;
@@ -386,7 +386,7 @@ void kernel_flash_attn_ext_impl(
                                 sk4x4[4*ty + tx] = tmp;
                             }
 
-                            simdgroup_barrier(mem_flags::mem_threadgroup);
+                            vsimd_barrier(tiisg);
 
                             for (short k = 0; k < 4 && ii + k < DK16; ++k) {
                                 k8x8_t mk;
@@ -431,12 +431,12 @@ void kernel_flash_attn_ext_impl(
                     }
                 }
 
-                M[jj] = simd_max(max(M[jj], max(s2[0], s2[1])));
+                M[jj] = vsimd_max(tiisg, max(M[jj], max(s2[0], s2[1])));
 
                 const float  ms  = exp(m  - M[jj]);
                 const float2 vs2 = exp(s2 - M[jj]);
 
-                S[jj] = S[jj]*ms + simd_sum(vs2[0] + vs2[1]);
+                S[jj] = S[jj]*ms + vsimd_sum(tiisg, vs2[0] + vs2[1]);
 
                 // the P matrix from the paper (Q rows, C columns)
                 ss2[j*SH/2 + tiisg] = vs2;
@@ -556,7 +556,7 @@ void kernel_flash_attn_ext_impl(
                                     sv4x4[4*ty + tx] = tmp;
                                 }
 
-                                simdgroup_barrier(mem_flags::mem_threadgroup);
+                                vsimd_barrier(tiisg);
 
                                 FOR_UNROLL (short k = 0; k < 4; ++k) {
                                     v8x8_t mv[2];
@@ -580,7 +580,7 @@ void kernel_flash_attn_ext_impl(
                                     sv4x4[4*ty + tx] = tmp;
                                 }
 
-                                simdgroup_barrier(mem_flags::mem_threadgroup);
+                                vsimd_barrier(tiisg);
 
                                 for (short k = 0; k < 4 && ii + k < DV16; ++k) {
                                     v8x8_t mv[2];
@@ -613,12 +613,12 @@ void kernel_flash_attn_ext_impl(
                 const float m = M[jj];
                 const float s = tiisg == 0 ? ((device const float *) sinks)[iq2] : -FLT_MAX/2;
 
-                M[jj] = simd_max(max(M[jj], s));
+                M[jj] = vsimd_max(tiisg, max(M[jj], s));
 
                 const float ms = exp(m - M[jj]);
                 const float vs = exp(s - M[jj]);
 
-                S[jj] = S[jj]*ms + simd_sum(vs);
+                S[jj] = S[jj]*ms + vsimd_sum(tiisg, vs);
 
                 for (short i = tiisg; i < DV4; i += NW) {
                     so4[j*PV4 + i] *= ms;
@@ -684,8 +684,10 @@ kernel void kernel_flash_attn_ext(
         device       char * dst,
         threadgroup  half * shmem_f16 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 #define FWD_TMPL q_t, k_t, v_t, qk_t, s_t, o_t, kd4x4_t, nl_k, deq_k, vd4x4_t, nl_v, deq_v, DK, DV, Q, C
 #define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, shmem_f16, tgpig, tiisg, sgitg
     switch (FC_flash_attn_ext_nsg) {

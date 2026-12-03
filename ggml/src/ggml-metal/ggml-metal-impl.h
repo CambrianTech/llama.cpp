@@ -107,6 +107,10 @@
 #define N_SG_TQ2_0 2
 
 // function constants offsets
+// threadgroup memory index of the virtual-simdgroup scratch (kernels/common.h, ggml_vsimd): kernels keep
+// 32-lane logic on any hardware simdgroup width, and a narrower pipeline exchanges lanes through it
+#define GGML_METAL_VSIMD_TG 7
+
 #define FC_FLASH_ATTN_EXT_PAD          100
 #define FC_FLASH_ATTN_EXT_BLK          200
 #define FC_FLASH_ATTN_EXT              300

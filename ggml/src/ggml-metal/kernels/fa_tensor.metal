@@ -26,8 +26,10 @@ kernel void kernel_flash_attn_ext_tensor(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig [[threadgroup_position_in_grid]],
-        ushort tiisg [[thread_index_in_simdgroup]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     using T4 = typename value_type_4<T>::type;
 
     constexpr short NW = N_SIMDWIDTH;
@@ -192,7 +194,7 @@ kernel void kernel_flash_attn_ext_tensor(
                 m = max(m, s[ii]);
             }
 
-            m = simd_max(m);
+            m = vsimd_max(tiisg, m);
 
             // lazy rescaling: move the running max only when it grows by more than 8 (e^8 fits in half)
             float ms = 1.0f;
@@ -217,7 +219,7 @@ kernel void kernel_flash_attn_ext_tensor(
                 sum += (float) p;
             }
 
-            S[jj] = S[jj]*ms + simd_sum(sum);
+            S[jj] = S[jj]*ms + vsimd_sum(tiisg, sum);
 
             if (tiisg == 0) {
                 sr[j] = ms;

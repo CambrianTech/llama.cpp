@@ -45,8 +45,10 @@ kernel void kernel_flash_attn_ext_vec(
         device const char * idx,
         threadgroup  half * shmem_f16 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     using q4_t = typename value_type_4<q_t>::type;
     using k4_t = typename value_type_4<k_t>::type;
     using v4_t = typename value_type_4<v_t>::type;
@@ -244,7 +246,7 @@ kernel void kernel_flash_attn_ext_vec(
 
                     spidx[i] = FC_flash_attn_ext_vec_has_rows ? rows_list[ic + i] : pidx[ic + i];
                 }
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                vsimd_barrier(tiisg);
             }
 
             if (FC_flash_attn_ext_vec_has_mask) {
@@ -287,7 +289,7 @@ kernel void kernel_flash_attn_ext_vec(
             {
                 bool any_finite = false;
                 FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
-                    if (simd_max(sm[qq*C + tiisg]) > -MAXHALF) {
+                    if (vsimd_max(tiisg, sm[qq*C + tiisg]) > -MAXHALF) {
                         any_finite = true;
                     }
                 }
@@ -368,7 +370,7 @@ kernel void kernel_flash_attn_ext_vec(
 
                     FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
                         if (NE == 1) {
-                            mqk[qq][cc] = simd_sum(mqk[qq][cc]);
+                            mqk[qq][cc] = vsimd_sum(tiisg, mqk[qq][cc]);
                         } else {
                             // simdgroup reduce (NE = 4)
                             // [ 0 ..  7] -> [ 0]
@@ -376,23 +378,23 @@ kernel void kernel_flash_attn_ext_vec(
                             // [16 .. 23] -> [16]
                             // [24 .. 31] -> [24]
                             if (NE <= 1) {
-                                mqk[qq][cc] += simd_shuffle_down(mqk[qq][cc], 16);
+                                mqk[qq][cc] += vsimd_shuffle_down(tiisg, mqk[qq][cc], 16);
                             }
                             if (NE <= 2) {
-                                mqk[qq][cc] += simd_shuffle_down(mqk[qq][cc],  8);
+                                mqk[qq][cc] += vsimd_shuffle_down(tiisg, mqk[qq][cc],  8);
                             }
                             if (NE <= 4) {
-                                mqk[qq][cc] += simd_shuffle_down(mqk[qq][cc],  4);
+                                mqk[qq][cc] += vsimd_shuffle_down(tiisg, mqk[qq][cc],  4);
                             }
                             if (NE <= 8) {
-                                mqk[qq][cc] += simd_shuffle_down(mqk[qq][cc],  2);
+                                mqk[qq][cc] += vsimd_shuffle_down(tiisg, mqk[qq][cc],  2);
                             }
                             if (NE <= 16) {
-                                mqk[qq][cc] += simd_shuffle_down(mqk[qq][cc],  1);
+                                mqk[qq][cc] += vsimd_shuffle_down(tiisg, mqk[qq][cc],  1);
                             }
 
                             // broadcast
-                            mqk[qq][cc] = simd_shuffle(mqk[qq][cc], NL*ty);
+                            mqk[qq][cc] = vsimd_shuffle(tiisg, mqk[qq][cc], NL*ty);
                         }
                     }
                 }
@@ -420,7 +422,7 @@ kernel void kernel_flash_attn_ext_vec(
                 }
             }
 
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+            vsimd_barrier(tiisg);
 
             // online softmax
             {
@@ -428,12 +430,12 @@ kernel void kernel_flash_attn_ext_vec(
                     const float m = M[qq];
                     const float s = ss[qq*C + tiisg];
 
-                    M[qq] = simd_max(max(M[qq], s));
+                    M[qq] = vsimd_max(tiisg, max(M[qq], s));
 
                     const float ms = exp(m - M[qq]);
                     const float vs = exp(s - M[qq]);
 
-                    S[qq] = S[qq]*ms + simd_sum(vs);
+                    S[qq] = S[qq]*ms + vsimd_sum(tiisg, vs);
 
                     // the P matrix from the paper (Q rows, C columns)
                     ss[qq*C + tiisg] = vs;
@@ -447,7 +449,7 @@ kernel void kernel_flash_attn_ext_vec(
                 }
             }
 
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+            vsimd_barrier(tiisg);
 
             // O = O + (Q*K^T)*V
             {
@@ -524,38 +526,38 @@ kernel void kernel_flash_attn_ext_vec(
                 FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
                     FOR_UNROLL (short ii = 0; ii < DV4/NL; ++ii) {
                         if (NE > 1) {
-                            lo[qq][ii][0] += simd_shuffle_down(lo[qq][ii][0], 16);
-                            lo[qq][ii][1] += simd_shuffle_down(lo[qq][ii][1], 16);
-                            lo[qq][ii][2] += simd_shuffle_down(lo[qq][ii][2], 16);
-                            lo[qq][ii][3] += simd_shuffle_down(lo[qq][ii][3], 16);
+                            lo[qq][ii][0] += vsimd_shuffle_down(tiisg, lo[qq][ii][0], 16);
+                            lo[qq][ii][1] += vsimd_shuffle_down(tiisg, lo[qq][ii][1], 16);
+                            lo[qq][ii][2] += vsimd_shuffle_down(tiisg, lo[qq][ii][2], 16);
+                            lo[qq][ii][3] += vsimd_shuffle_down(tiisg, lo[qq][ii][3], 16);
                         }
 
                         if (NE > 2) {
-                            lo[qq][ii][0] += simd_shuffle_down(lo[qq][ii][0],  8);
-                            lo[qq][ii][1] += simd_shuffle_down(lo[qq][ii][1],  8);
-                            lo[qq][ii][2] += simd_shuffle_down(lo[qq][ii][2],  8);
-                            lo[qq][ii][3] += simd_shuffle_down(lo[qq][ii][3],  8);
+                            lo[qq][ii][0] += vsimd_shuffle_down(tiisg, lo[qq][ii][0],  8);
+                            lo[qq][ii][1] += vsimd_shuffle_down(tiisg, lo[qq][ii][1],  8);
+                            lo[qq][ii][2] += vsimd_shuffle_down(tiisg, lo[qq][ii][2],  8);
+                            lo[qq][ii][3] += vsimd_shuffle_down(tiisg, lo[qq][ii][3],  8);
                         }
 
                         if (NE > 4) {
-                            lo[qq][ii][0] += simd_shuffle_down(lo[qq][ii][0],  4);
-                            lo[qq][ii][1] += simd_shuffle_down(lo[qq][ii][1],  4);
-                            lo[qq][ii][2] += simd_shuffle_down(lo[qq][ii][2],  4);
-                            lo[qq][ii][3] += simd_shuffle_down(lo[qq][ii][3],  4);
+                            lo[qq][ii][0] += vsimd_shuffle_down(tiisg, lo[qq][ii][0],  4);
+                            lo[qq][ii][1] += vsimd_shuffle_down(tiisg, lo[qq][ii][1],  4);
+                            lo[qq][ii][2] += vsimd_shuffle_down(tiisg, lo[qq][ii][2],  4);
+                            lo[qq][ii][3] += vsimd_shuffle_down(tiisg, lo[qq][ii][3],  4);
                         }
 
                         if (NE > 8) {
-                            lo[qq][ii][0] += simd_shuffle_down(lo[qq][ii][0],  2);
-                            lo[qq][ii][1] += simd_shuffle_down(lo[qq][ii][1],  2);
-                            lo[qq][ii][2] += simd_shuffle_down(lo[qq][ii][2],  2);
-                            lo[qq][ii][3] += simd_shuffle_down(lo[qq][ii][3],  2);
+                            lo[qq][ii][0] += vsimd_shuffle_down(tiisg, lo[qq][ii][0],  2);
+                            lo[qq][ii][1] += vsimd_shuffle_down(tiisg, lo[qq][ii][1],  2);
+                            lo[qq][ii][2] += vsimd_shuffle_down(tiisg, lo[qq][ii][2],  2);
+                            lo[qq][ii][3] += vsimd_shuffle_down(tiisg, lo[qq][ii][3],  2);
                         }
 
                         if (NE > 16) {
-                            lo[qq][ii][0] += simd_shuffle_down(lo[qq][ii][0],  1);
-                            lo[qq][ii][1] += simd_shuffle_down(lo[qq][ii][1],  1);
-                            lo[qq][ii][2] += simd_shuffle_down(lo[qq][ii][2],  1);
-                            lo[qq][ii][3] += simd_shuffle_down(lo[qq][ii][3],  1);
+                            lo[qq][ii][0] += vsimd_shuffle_down(tiisg, lo[qq][ii][0],  1);
+                            lo[qq][ii][1] += vsimd_shuffle_down(tiisg, lo[qq][ii][1],  1);
+                            lo[qq][ii][2] += vsimd_shuffle_down(tiisg, lo[qq][ii][2],  1);
+                            lo[qq][ii][3] += vsimd_shuffle_down(tiisg, lo[qq][ii][3],  1);
                         }
                     }
                 }
@@ -570,17 +572,26 @@ kernel void kernel_flash_attn_ext_vec(
             }
         }
 
-        if (FC_flash_attn_ext_vec_has_sinks && sgitg == 0 && iwg == 0) {
+        // every simdgroup takes part in the lane reductions (threadgroup-wide on a hardware simdgroup
+        // narrower than 32); only the first one applies the sinks
+        if (FC_flash_attn_ext_vec_has_sinks && iwg == 0) {
             FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
                 const float m = M[qq];
                 const float s = tiisg == 0 ? ((device const float *) sinks)[iq2] : -FLT_MAX/2;
 
-                M[qq] = simd_max(max(M[qq], s));
+                const float m_new = vsimd_max(tiisg, max(M[qq], s));
 
-                const float ms = exp(m - M[qq]);
-                const float vs = exp(s - M[qq]);
+                const float ms = exp(m - m_new);
+                const float vs = exp(s - m_new);
 
-                S[qq] = S[qq]*ms + simd_sum(vs);
+                const float vs_sum = vsimd_sum(tiisg, vs);
+
+                if (sgitg != 0) {
+                    continue;
+                }
+
+                M[qq] = m_new;
+                S[qq] = S[qq]*ms + vs_sum;
 
                 if ((DV4/NL % NW == 0) || ty == 0) {
                     FOR_UNROLL (short ii = 0; ii < DV4/NL; ++ii) {

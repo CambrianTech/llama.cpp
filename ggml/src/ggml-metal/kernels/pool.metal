@@ -87,9 +87,11 @@ kernel void kernel_pool_1d_max_f32(
         threadgroup    char * shmem [[threadgroup(0)]],
         uint tgpig[[threadgroup_position_in_grid]],
         uint tpitg[[thread_position_in_threadgroup]],
-        uint sgitg[[simdgroup_index_in_threadgroup]],
-        uint tiisg[[thread_index_in_simdgroup]],
-        uint ntg[[threads_per_threadgroup]]) {
+        uint ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     if (tgpig >= args.np) {
         return;
     }
@@ -111,7 +113,7 @@ kernel void kernel_pool_1d_max_f32(
         }
     }
 
-    float max_val = simd_max(lmax);
+    float max_val = vsimd_max(tiisg, lmax);
 
     threadgroup float * shared_max = (threadgroup float *) shmem;
 
@@ -127,7 +129,7 @@ kernel void kernel_pool_1d_max_f32(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         max_val = shared_max[tiisg];
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
     }
 
     if (tpitg == 0) {
@@ -142,9 +144,11 @@ kernel void kernel_pool_1d_avg_f32(
         threadgroup    char * shmem [[threadgroup(0)]],
         uint tgpig[[threadgroup_position_in_grid]],
         uint tpitg[[thread_position_in_threadgroup]],
-        uint sgitg[[simdgroup_index_in_threadgroup]],
-        uint tiisg[[thread_index_in_simdgroup]],
-        uint ntg[[threads_per_threadgroup]]) {
+        uint ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     if (tgpig >= args.np) {
         return;
     }
@@ -168,8 +172,8 @@ kernel void kernel_pool_1d_avg_f32(
         }
     }
 
-    float sum = simd_sum(lsum);
-    float cnt = simd_sum((float) lcnt);
+    float sum = vsimd_sum(tiisg, lsum);
+    float cnt = vsimd_sum(tiisg, (float) lcnt);
 
     threadgroup float * shared_sum = (threadgroup float *) shmem;
     threadgroup float * shared_cnt = (threadgroup float *) shmem + N_SIMDWIDTH;
@@ -190,8 +194,8 @@ kernel void kernel_pool_1d_avg_f32(
         sum = shared_sum[tiisg];
         cnt = shared_cnt[tiisg];
 
-        sum = simd_sum(sum);
-        cnt = simd_sum(cnt);
+        sum = vsimd_sum(tiisg, sum);
+        cnt = vsimd_sum(tiisg, cnt);
     }
 
     if (tpitg == 0) {

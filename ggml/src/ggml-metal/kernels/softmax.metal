@@ -10,9 +10,11 @@ kernel void kernel_soft_max(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t i03 = tgpig.z;
     const int32_t i02 = tgpig.y;
     const int32_t i01 = tgpig.x;
@@ -46,7 +48,7 @@ kernel void kernel_soft_max(
     }
 
     // find the max value in the block
-    float max_val = simd_max(lmax);
+    float max_val = vsimd_max(tiisg, lmax);
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = -INFINITY;
@@ -61,7 +63,7 @@ kernel void kernel_soft_max(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         max_val = buf[tiisg];
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
     }
 
     // parallel sum
@@ -76,7 +78,7 @@ kernel void kernel_soft_max(
     // ref: https://github.com/ggml-org/ggml/pull/621#discussion_r1425156335
     threadgroup_barrier(mem_flags::mem_none);
 
-    float sum = simd_sum(lsum);
+    float sum = vsimd_sum(tiisg, lsum);
 
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
@@ -92,7 +94,7 @@ kernel void kernel_soft_max(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         sum = buf[tiisg];
-        sum = simd_sum(sum);
+        sum = vsimd_sum(tiisg, sum);
     }
 
     if (psrc2) {
@@ -116,9 +118,11 @@ kernel void kernel_soft_max_4(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t i03 = tgpig.z;
     const int32_t i02 = tgpig.y;
     const int32_t i01 = tgpig.x;
@@ -152,7 +156,7 @@ kernel void kernel_soft_max_4(
 
     const float lmax = MAX(MAX(lmax4[0], lmax4[1]), MAX(lmax4[2], lmax4[3]));
 
-    float max_val = simd_max(lmax);
+    float max_val = vsimd_max(tiisg, lmax);
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = -INFINITY;
@@ -167,7 +171,7 @@ kernel void kernel_soft_max_4(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         max_val = buf[tiisg];
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
     }
 
     // parallel sum
@@ -184,7 +188,7 @@ kernel void kernel_soft_max_4(
     // ref: https://github.com/ggml-org/ggml/pull/621#discussion_r1425156335
     threadgroup_barrier(mem_flags::mem_none);
 
-    float sum = simd_sum(lsum);
+    float sum = vsimd_sum(tiisg, lsum);
 
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
@@ -200,7 +204,7 @@ kernel void kernel_soft_max_4(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         sum = buf[tiisg];
-        sum = simd_sum(sum);
+        sum = vsimd_sum(tiisg, sum);
     }
 
     if (psrc2) {

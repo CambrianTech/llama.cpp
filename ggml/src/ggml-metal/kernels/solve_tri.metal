@@ -11,9 +11,11 @@ kernel void kernel_solve_tri_f32(
         device         char * dst,
         threadgroup    char * shmem [[threadgroup(0)]],
         ushort3 tgpig[[threadgroup_position_in_grid]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     constexpr short NW = N_SIMDWIDTH;
 
     const short NSG = FC_solve_tri_nsg;
@@ -49,9 +51,9 @@ kernel void kernel_solve_tri_f32(
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        if (i01 >= args.ne10) {
-            continue;
-        }
+        // a simdgroup past the last column still takes part in the reductions (threadgroup-wide on a
+        // hardware simdgroup narrower than 32), reading zeros and writing nothing
+        const bool valid = i01 < args.ne10;
 
         for (short ir = 0; ir < NSG && rr + ir < N; ++ir) {
             const short r = rr + ir;
@@ -62,18 +64,22 @@ kernel void kernel_solve_tri_f32(
 
             for (short t = 0; t*NW < r; ++t) {
                 const short idx = t*NW + tiisg;
-                if (idx < r) {
+                if (valid && idx < r) {
                     sum += sh0_cur[idx] * dst_ptr[idx*K];
                 }
             }
 
-            sum = simd_sum(sum);
+            sum = vsimd_sum(tiisg, sum);
 
-            if (tiisg == 0) {
+            if (valid && tiisg == 0) {
                 const float diag = sh0_cur[r];
 
                 dst_ptr[r*K] = (src1_ptr[r*K] - sum) / diag;
             }
+
+            // the next row reads this solution from every lane of the virtual simdgroup, which spans several
+            // hardware simdgroups on a pipeline narrower than 32: make the write visible to them
+            vsimd_barrier(tiisg, mem_flags::mem_device);
         }
     }
 }

@@ -7,9 +7,11 @@ kernel void kernel_op_sum_f32(
         threadgroup  float * shmem_f32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     if (args.np == 0) {
         return;
@@ -24,7 +26,7 @@ kernel void kernel_op_sum_f32(
         sumf += src0[i0];
     }
 
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     if (tiisg == 0) {
         shmem_f32[sgitg] = sumf;
@@ -34,14 +36,16 @@ kernel void kernel_op_sum_f32(
 
     float total = 0;
 
-    if (sgitg == 0) {
+    // every simdgroup takes part in the second reduction (threadgroup-wide on a hardware simdgroup
+    // narrower than 32); the first one's total is the result
+    {
         float v = 0;
 
-        if (tpitg.x < nsg) {
+        if (sgitg == 0 && tpitg.x < nsg) {
             v = shmem_f32[tpitg.x];
         }
 
-        total = simd_sum(v);
+        total = vsimd_sum(tiisg, v);
 
         if (tpitg.x == 0) {
             dst[0] = total;
@@ -59,9 +63,11 @@ kernel void kernel_sum_rows_impl(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 #define FC_OP  FC_sum_rows_op
 
     const int i3 = tgpig.z;
@@ -83,7 +89,7 @@ kernel void kernel_sum_rows_impl(
         sumf += src_row[i0];
     }
 
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -94,7 +100,7 @@ kernel void kernel_sum_rows_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sumf = shmem_t[tiisg];
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     if (tpitg.x == 0) {
         if (FC_OP == OP_SUM_ROWS_NUM_MEAN) {
@@ -153,9 +159,11 @@ kernel void kernel_cumsum_blk(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int ib = tgpig[0]/args.ne01;
 
     const int i00 = ib*ntg.x;
@@ -176,7 +184,7 @@ kernel void kernel_cumsum_blk(
         v = src0_row[i00 + tpitg.x];
     }
 
-    float s = simd_prefix_inclusive_sum(v);
+    float s = vsimd_prefix_inclusive_sum(tiisg, v);
 
     if (tiisg == N_SIMDWIDTH - 1) {
         shmem_f32[sgitg] = s;
@@ -184,8 +192,14 @@ kernel void kernel_cumsum_blk(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (sgitg == 0) {
-        shmem_f32[tiisg] = simd_prefix_exclusive_sum(shmem_f32[tiisg]);
+    // every simdgroup computes the prefix (threadgroup-wide lane exchanges on a hardware simdgroup
+    // narrower than 32); the first one stores it
+    {
+        const float prefix = vsimd_prefix_exclusive_sum(tiisg, shmem_f32[tiisg]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sgitg == 0) {
+            shmem_f32[tiisg] = prefix;
+        }
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -222,9 +236,10 @@ kernel void kernel_cumsum_add(
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+
     const int ib = tgpig[0]/args.ne01;
 
     if (ib == 0) {
