@@ -177,10 +177,15 @@ kernel void kernel_ssm_scan_impl(
         threadgroup float * shared [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgptg[[simdgroups_per_threadgroup]],
-        uint3    tgpg[[threadgroups_per_grid]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        uint3    tgpg[[threadgroups_per_grid]],
+        GGML_VSIMD_ARGS_T(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+    // virtual simdgroups in the threadgroup, counted from its threads (the host sizes shared memory the same
+    // way): a partial hardware simdgroup holds fewer virtual ones than its width suggests
+    const ushort sgptg = (ntg.x + N_SIMDWIDTH - 1)/N_SIMDWIDTH;
+
     constexpr short NW = N_SIMDWIDTH;
 
     // Shared memory layout:
@@ -258,7 +263,7 @@ kernel void kernel_ssm_scan_impl(
 
             s = (s0 * dA) + (B[i0] * x_dt);
 
-            const float sumf = simd_sum(s * C[i0]);
+            const float sumf = vsimd_sum(tiisg, s * C[i0]);
 
             if (tiisg == 0) {
                 shared_sums[t*NW + sgitg] = sumf;
@@ -283,7 +288,7 @@ kernel void kernel_ssm_scan_impl(
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        const float sumf = simd_sum(shared_sums[sgitg*NW + tiisg]);
+        const float sumf = vsimd_sum(tiisg, shared_sums[sgitg*NW + tiisg]);
 
         if (tiisg == 0 && i2 + sgitg < n_t) {
             y[sgitg*nh*nr] = sumf;
@@ -316,8 +321,10 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
         threadgroup float * shared [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort  tiitg[[thread_index_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     constexpr short CS  = OP_SSM_SCAN_SSD_CS;
     constexpr short TC  = 8; // Tile Count of each edge in a simdgroup 8x8 tile
     constexpr short HD  = OP_SSM_SCAN_SSD_HD;
@@ -405,7 +412,7 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
 
                 threadgroup float * sam = sam_rows + jb*TC;
                 simdgroup_store(cb, sam, CS);
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                vsimd_barrier(tiisg);
                 for (short e = tiisg; e < TC*TC; e += N_SIMDWIDTH) {
                     const short ri = e / TC;
                     const short rj = e % TC;
@@ -414,7 +421,7 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
                     sam[ri*CS + rj] = j <= i ?
                         sam[ri*CS + rj] * exp(shared_acs[i] - shared_acs[j]) : 0.0f;
                 }
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                vsimd_barrier(tiisg);
             }
 
             for (short ch = 0; ch < HD/TC; ++ch) {
@@ -439,7 +446,7 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
 
                 simdgroup_store(y_diag,  tile0, TC);
                 simdgroup_store(y_inter, tile1, TC);
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                vsimd_barrier(tiisg);
                 for (short e = tiisg; e < TC*TC; e += N_SIMDWIDTH) {
                     const short ri = e / TC;
                     const short ci = e % TC;
@@ -447,7 +454,7 @@ kernel void kernel_ssm_scan_ssd_mma_f32(
                     y[token*nh*nr + ch*TC + ci] =
                         tile0[e] + shared_exp_acs[ib*TC + ri] * tile1[e];
                 }
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                vsimd_barrier(tiisg);
             }
         }
 

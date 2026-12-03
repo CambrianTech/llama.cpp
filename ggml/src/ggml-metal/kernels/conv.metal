@@ -283,8 +283,10 @@ kernel void kernel_conv_2d_mm(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort  tiitg[[thread_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     constexpr short NSG = N_SG_CONV_2D;
     constexpr short NTH = 32*NSG;
     constexpr short NK  = 32;

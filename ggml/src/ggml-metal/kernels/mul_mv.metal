@@ -172,7 +172,7 @@ static inline void helper_mv_reduce_and_write(
         float sumf[NR0],
         const int r0,
         const int ne01,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg,
         threadgroup char * shmem) {
     constexpr short NW = N_SIMDWIDTH;
@@ -186,7 +186,7 @@ static inline void helper_mv_reduce_and_write(
             shmem_f32[row][tiisg] = 0.0f;
         }
 
-        sumf[row] = simd_sum(sumf[row]);
+        sumf[row] = vsimd_sum(tiisg, sumf[row]);
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -199,10 +199,12 @@ static inline void helper_mv_reduce_and_write(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    for (short row = 0; row < NR0 && r0 + row < ne01; ++row) {
-        float tot = simd_sum(shmem_f32[row][tiisg]);
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (short row = 0; row < NR0; ++row) {
+        float tot = vsimd_sum(tiisg, shmem_f32[row][tiisg]);
 
-        if (tiisg == 0 && sgitg == 0) {
+        if (tiisg == 0 && sgitg == 0 && r0 + row < ne01) {
             dst_f32[r0 + row] = tot;
         }
     }
@@ -223,7 +225,7 @@ void mul_vec_q_n_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -295,7 +297,7 @@ void mul_vec_q_n_f32_impl(
     //helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
 
     for (int row = 0; row < NR0; ++row) {
-        const float tot = simd_sum(sumf[row]);
+        const float tot = vsimd_sum(tiisg, sumf[row]);
 
         if (tiisg == 0 && r0 + row < args.ne01) {
             dst_f32[r0 + row] = tot;
@@ -311,7 +313,7 @@ void kernel_mul_mv_q1_0_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -362,7 +364,7 @@ void kernel_mul_mv_q1_0_f32_impl(
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
     for (int row = 0; row < nr0; ++row) {
-        const float tot = simd_sum(sumf[row]);
+        const float tot = vsimd_sum(tiisg, sumf[row]);
 
         if (tiisg == 0 && first_row + row < args.ne01) {
             dst_f32[first_row + row] = tot;
@@ -377,8 +379,10 @@ kernel void kernel_mul_mv_q1_0_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_q1_0_f32_impl<N_R0_Q1_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
 
@@ -390,7 +394,7 @@ void kernel_mul_mv_q2_0_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -442,7 +446,7 @@ void kernel_mul_mv_q2_0_f32_impl(
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
     for (int row = 0; row < nr0; ++row) {
-        const float tot = simd_sum(sumf[row]);
+        const float tot = vsimd_sum(tiisg, sumf[row]);
 
         if (tiisg == 0 && first_row + row < args.ne01) {
             dst_f32[first_row + row] = tot;
@@ -457,8 +461,10 @@ kernel void kernel_mul_mv_q2_0_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_q2_0_f32_impl<N_R0_Q2_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
 
@@ -469,8 +475,10 @@ kernel void kernel_mul_mv_q4_0_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     mul_vec_q_n_f32_impl<block_q4_0, N_R0_Q4_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -481,8 +489,10 @@ kernel void kernel_mul_mv_q4_1_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
      mul_vec_q_n_f32_impl<block_q4_1, N_R0_Q4_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -493,8 +503,10 @@ kernel void kernel_mul_mv_q5_0_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     mul_vec_q_n_f32_impl<block_q5_0, N_R0_Q5_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -505,8 +517,10 @@ kernel void kernel_mul_mv_q5_1_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -518,7 +532,7 @@ void kernel_mul_mv_q8_0_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -592,8 +606,10 @@ kernel void kernel_mul_mv_q8_0_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -605,9 +621,10 @@ void kernel_mul_mv_ext_q4_f32_impl(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        uint3   tgpig,
+        ggml_vlane tiisg,
+        ushort sgitg) {
+
     const short NSG   = FC_mul_mv_nsg;
     const short nxpsg = FC_mul_mv_nxpsg;
 
@@ -672,22 +689,22 @@ void kernel_mul_mv_ext_q4_f32_impl(
     // reduce only the threads in each row
     for (short ir1 = 0; ir1 < r1ptg; ++ir1) {
         if (nxpsg >= 32) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1], 16);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1], 16);
         }
         if (nxpsg >= 16) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  8);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  8);
         }
         if (nxpsg >= 8) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  4);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  4);
         }
         if (nxpsg >= 4) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  2);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  2);
         }
         if (nxpsg >= 2) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  1);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  1);
         }
 
-        //sumf[ir1] = simd_sum(sumf[ir1]);
+        //sumf[ir1] = vsimd_sum(tiisg, sumf[ir1]);
     }
 
     if (tx == 0) {
@@ -708,9 +725,10 @@ void kernel_mul_mv_ext_q4x4_f32_impl(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        uint3   tgpig,
+        ggml_vlane tiisg,
+        ushort sgitg) {
+
     const short NSG   = FC_mul_mv_nsg;
     const short nxpsg = FC_mul_mv_nxpsg;
 
@@ -779,22 +797,22 @@ void kernel_mul_mv_ext_q4x4_f32_impl(
 
     for (short ir1 = 0; ir1 < r1ptg; ++ir1) {
         if (nxpsg >= 32) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1], 16);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1], 16);
         }
         if (nxpsg >= 16) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  8);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  8);
         }
         if (nxpsg >= 8) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  4);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  4);
         }
         if (nxpsg >= 4) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  2);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  2);
         }
         if (nxpsg >= 2) {
-            sumf[ir1] += simd_shuffle_down(sumf[ir1],  1);
+            sumf[ir1] += vsimd_shuffle_down(tiisg, sumf[ir1],  1);
         }
 
-        //sumf[ir1] = simd_sum(sumf[ir1]);
+        //sumf[ir1] = vsimd_sum(tiisg, sumf[ir1]);
     }
 
     if (tx == 0) {
@@ -817,8 +835,10 @@ kernel void kernel_mul_mv_ext_q4_f32_disp(
         device const char * src1,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_ext_q4_f32_impl<r1ptg, q_t, epb/4, deq_t4>(args, src0, src1, dst, tgpig, tiisg, sgitg);
 }
 
@@ -829,8 +849,10 @@ kernel void kernel_mul_mv_ext_q4x4_f32_disp(
         device const char * src1,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_ext_q4x4_f32_impl<r1ptg, q_t, epb/16, deq_t4x4>(args, src0, src1, dst, tgpig, tiisg, sgitg);
 }
 
@@ -936,7 +958,7 @@ void kernel_mul_mv_t_t_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1016,7 +1038,7 @@ void kernel_mul_mv_t_t_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     switch (args.nr0) {
       //case 1: kernel_mul_mv_t_t_impl<T0, T1, 1, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg); break;
@@ -1034,8 +1056,10 @@ kernel void kernel_mul_mv_t_t(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_t_t_disp<T0, T1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -1058,7 +1082,7 @@ void kernel_mul_mv_t_t_4_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1141,7 +1165,7 @@ void kernel_mul_mv_t_t_4_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     switch (args.nr0) {
       //case 1: kernel_mul_mv_t_t_4_impl<T0, T04, T1, T14, 1, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg); break;
@@ -1159,8 +1183,10 @@ kernel void kernel_mul_mv_t_t_4(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_t_t_4_disp<T0, T04, T1, T14, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -1182,7 +1208,7 @@ void kernel_mul_mv_t_t_short_impl(
         device const char * src1,
         device       char * dst,
         uint3  tgpig,
-        ushort tiisg) {
+        ggml_vlane tiisg) {
     const int r0 = tgpig.x*32 + tiisg;
     const int r1 = tgpig.y;
     const int im = tgpig.z;
@@ -1220,7 +1246,9 @@ kernel void kernel_mul_mv_t_t_short(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+
     kernel_mul_mv_t_t_short_impl<T0, T1, constant ggml_metal_kargs_mul_mv &>(
         args,
         src0,
@@ -1249,7 +1277,7 @@ void kernel_mul_mv_q2_K_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1325,9 +1353,11 @@ void kernel_mul_mv_q2_K_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -1340,8 +1370,10 @@ kernel void kernel_mul_mv_q2_K_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_q2_K_f32_impl<N_R0_Q2_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -1354,7 +1386,7 @@ void kernel_mul_mv_q3_K_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1486,7 +1518,7 @@ void kernel_mul_mv_q3_K_f32_impl(
 
     for (int row = 0; row < nr0; ++row) {
         const float sumf = (sumf1[row] + 0.25f * sumf2[row]) / (1 << shift);
-        sumf1[row] = simd_sum(sumf);
+        sumf1[row] = vsimd_sum(tiisg, sumf);
     }
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
@@ -1505,8 +1537,10 @@ kernel void kernel_mul_mv_q3_K_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_q3_K_f32_impl<N_R0_Q3_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -1519,7 +1553,7 @@ void kernel_mul_mv_q4_K_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1611,9 +1645,11 @@ void kernel_mul_mv_q4_K_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -1626,8 +1662,10 @@ kernel void kernel_mul_mv_q4_K_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -1640,7 +1678,7 @@ void kernel_mul_mv_q5_K_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1742,9 +1780,11 @@ void kernel_mul_mv_q5_K_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        const float tot = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        const float tot = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = tot;
         }
     }
@@ -1757,8 +1797,10 @@ kernel void kernel_mul_mv_q5_K_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_q5_K_f32_impl<N_R0_Q5_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -1771,7 +1813,7 @@ void kernel_mul_mv_q6_K_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1850,9 +1892,11 @@ void kernel_mul_mv_q6_K_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -1865,8 +1909,10 @@ kernel void kernel_mul_mv_q6_K_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_q6_K_f32_impl<N_R0_Q6_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -1881,7 +1927,7 @@ void kernel_mul_mv_iq2_xxs_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -1967,9 +2013,11 @@ void kernel_mul_mv_iq2_xxs_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all * 0.25f;
         }
     }
@@ -1983,7 +2031,7 @@ void kernel_mul_mv_iq2_xxs_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq2_xxs_f32_impl<N_R0_IQ2_XXS_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2000,8 +2048,10 @@ kernel void kernel_mul_mv_iq2_xxs_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     kernel_mul_mv_iq2_xxs_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
 
@@ -2013,7 +2063,7 @@ void kernel_mul_mv_iq2_xs_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2109,9 +2159,11 @@ void kernel_mul_mv_iq2_xs_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all * 0.25f;
         }
     }
@@ -2125,7 +2177,7 @@ void kernel_mul_mv_iq2_xs_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq2_xs_f32_impl<N_R0_IQ2_XS_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2142,8 +2194,10 @@ kernel void kernel_mul_mv_iq2_xs_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq2_xs_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -2157,7 +2211,7 @@ void kernel_mul_mv_iq3_xxs_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2246,9 +2300,11 @@ void kernel_mul_mv_iq3_xxs_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all * 0.5f;
         }
     }
@@ -2262,7 +2318,7 @@ void kernel_mul_mv_iq3_xxs_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq3_xxs_f32_impl<N_R0_IQ3_XXS_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2279,8 +2335,10 @@ kernel void kernel_mul_mv_iq3_xxs_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq3_xxs_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -2293,7 +2351,7 @@ void kernel_mul_mv_iq3_s_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2382,9 +2440,11 @@ void kernel_mul_mv_iq3_s_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -2398,7 +2458,7 @@ void kernel_mul_mv_iq3_s_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq3_s_f32_impl<N_R0_IQ3_S_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2415,8 +2475,10 @@ kernel void kernel_mul_mv_iq3_s_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq3_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -2429,7 +2491,7 @@ void kernel_mul_mv_iq2_s_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2519,9 +2581,11 @@ void kernel_mul_mv_iq2_s_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all * 0.25f;
         }
     }
@@ -2535,7 +2599,7 @@ void kernel_mul_mv_iq2_s_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq2_s_f32_impl<N_R0_IQ2_S_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2552,8 +2616,10 @@ kernel void kernel_mul_mv_iq2_s_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq2_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -2566,7 +2632,7 @@ void kernel_mul_mv_iq1_s_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2643,9 +2709,11 @@ void kernel_mul_mv_iq1_s_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -2659,7 +2727,7 @@ void kernel_mul_mv_iq1_s_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq1_s_f32_impl<N_R0_IQ1_S_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2675,8 +2743,10 @@ kernel void kernel_mul_mv_iq1_s_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq1_s_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -2689,7 +2759,7 @@ void kernel_mul_mv_iq1_m_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2776,9 +2846,11 @@ void kernel_mul_mv_iq1_m_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < nr0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -2792,7 +2864,7 @@ void kernel_mul_mv_iq1_m_f32_disp(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     if (FC_mul_mv_split) {
         kernel_mul_mv_iq1_m_f32_impl<N_R0_IQ1_M_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -2808,8 +2880,10 @@ kernel void kernel_mul_mv_iq1_m_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq1_m_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -2822,7 +2896,7 @@ void kernel_mul_mv_iq4_nl_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -2902,9 +2976,11 @@ void kernel_mul_mv_iq4_nl_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < NR0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -2918,8 +2994,10 @@ kernel void kernel_mul_mv_iq4_nl_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq4_nl_f32_impl<N_R0_IQ4_NL, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -2932,7 +3010,7 @@ void kernel_mul_mv_iq4_xs_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -3012,9 +3090,11 @@ void kernel_mul_mv_iq4_xs_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < NR0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -3028,8 +3108,10 @@ kernel void kernel_mul_mv_iq4_xs_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_iq4_xs_f32_impl<N_R0_IQ4_XS, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -3058,7 +3140,7 @@ void kernel_mul_mv_mxfp4_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -3128,9 +3210,11 @@ void kernel_mul_mv_mxfp4_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < NR0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -3144,8 +3228,10 @@ kernel void kernel_mul_mv_mxfp4_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_mxfp4_f32_impl<N_R0_MXFP4, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -3162,7 +3248,7 @@ void kernel_mul_mv_nvfp4_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -3223,9 +3309,11 @@ void kernel_mul_mv_nvfp4_f32_impl(
 
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
-    for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
-        float sum_all = simd_sum(sumf[row]);
-        if (tiisg == 0) {
+    // every row reduces (a virtual simdgroup's reduction is uniform across the threadgroup); only rows
+    // inside the matrix are written
+    for (int row = 0; row < NR0; ++row) {
+        float sum_all = vsimd_sum(tiisg, sumf[row]);
+        if (tiisg == 0 && first_row + row < args.ne0) {
             dst_f32[first_row + row] = sum_all;
         }
     }
@@ -3239,8 +3327,10 @@ kernel void kernel_mul_mv_nvfp4_f32(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_nvfp4_f32_impl<N_R0_NVFP4, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -3253,7 +3343,7 @@ void kernel_mul_mv_tq2_0_f32_impl(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     const short NSG = FC_mul_mv_nsg;
 
@@ -3340,7 +3430,7 @@ void kernel_mul_mv_tq2_0_f32_impl(
     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
 
     for (int row = 0; row < nr0; ++row) {
-        const float tot = simd_sum(sumf[row]);
+        const float tot = vsimd_sum(tiisg, sumf[row]);
         if (tiisg == 0 && first_row + row < args.ne01) {
             dst_f32[first_row + row] = tot;
         }
@@ -3354,8 +3444,10 @@ kernel void kernel_mul_mv_tq2_0_f32(
         device const char * src1,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     kernel_mul_mv_tq2_0_f32_impl<N_R0_TQ2_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
 }
@@ -3370,7 +3462,7 @@ typedef void (kernel_mul_mv_disp_t)(
         device const char * src1,
         device       char * dst,
         uint3  tgpig,
-        ushort tiisg);
+        ggml_vlane tiisg);
 
 typedef void (kernel_mul_mv2_disp_t)(
         ggml_metal_kargs_mul_mv args,
@@ -3379,7 +3471,7 @@ typedef void (kernel_mul_mv2_disp_t)(
         device       char * dst,
         threadgroup  char * shmem,
         uint3  tgpig,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg);
 
 template<kernel_mul_mv_disp_t disp_fn>
@@ -3391,7 +3483,7 @@ void mmv_fn(
         threadgroup  char * shmem,
         uint3  tgpig,
         ushort tiitg,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     disp_fn(args, src0, src1, dst, tgpig, tiisg);
 }
@@ -3405,7 +3497,7 @@ void mmv_fn(
         threadgroup  char * shmem,
         uint3  tgpig,
         ushort tiitg,
-        ushort tiisg,
+        ggml_vlane tiisg,
         ushort sgitg) {
     disp_fn(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
 }
@@ -3423,9 +3515,11 @@ kernel void kernel_mul_mv_id(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3 ntg [[threads_per_threadgroup]]) {
+        ushort3 ntg [[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     const int iid1 = tgpig.z/args.nei0;
     const int idx  = tgpig.z%args.nei0;
 

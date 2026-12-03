@@ -258,7 +258,12 @@ kernel void kernel_top_k_f32_i32(
         threadgroup        uint * sh_above  [[threadgroup(2)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(ushort)) {
+    // this kernel's warps are 32-lane virtual simdgroups (lane = tid & 31, wg = tid >> 5): every lane
+    // operation runs in all of them, so on a hardware simdgroup narrower than 32 their exchanges stay
+    // uniform across the threadgroup; only the first warp's results are used where noted
+    const ggml_vlane tiisg = GGML_VLANE;
 
     const uint ncols = args.ne00;
     const uint top_k = args.top_k;
@@ -295,19 +300,20 @@ kernel void kernel_top_k_f32_i32(
 
         // top-down scan for the bucket holding the k-th value: each lane of the first
         // simdgroup sums 8 bins, the lane whose range reaches desired scans its own bins
-        if (tid < 32) {
-            const uint top = 255 - 8*tid;
+        {
+            const bool first = tid < 32;
+            const uint top = 255 - 8*(tid & 31u);
 
             uint c[8];
             uint sum = 0;
             for (uint j = 0; j < 8; ++j) {
-                c[j] = atomic_load_explicit(&histo[top - j], memory_order_relaxed);
+                c[j] = first ? atomic_load_explicit(&histo[top - j], memory_order_relaxed) : 0u;
                 sum += c[j];
             }
-            uint acc = simd_prefix_exclusive_sum(sum);
+            uint acc = vsimd_prefix_exclusive_sum(tiisg, sum);
 
-            const simd_vote::vote_t hit = simd_vote::vote_t(simd_ballot(acc + sum >= desired));
-            if (tid == (uint) ctz(hit)) {
+            const uint hit = vsimd_ballot(tiisg, first && acc + sum >= desired);
+            if (first && tid == (uint) ctz(hit)) {
                 uint b = top;
                 for (uint j = 0; j < 8; ++j) {
                     if (acc + c[j] >= desired) {
@@ -340,8 +346,6 @@ kernel void kernel_top_k_f32_i32(
     const uint nw    = ntg_x >> 5u;
     const uint wlo   = wg*((ncols + nw - 1) / nw);
     const uint whi   = MIN(wlo + (ncols + nw - 1) / nw, ncols);
-    const uint wlen  = wlo < whi ? whi - wlo : 0;
-    const uint nstep = (wlen + 31) >> 5;
 
     uint ca = 0; // elements above the threshold in this lane's substream
     uint ct = 0; // elements tied with the threshold in this lane's substream
@@ -353,27 +357,27 @@ kernel void kernel_top_k_f32_i32(
 
     // per-warp totals into the now unused histogram, so that the first warp can
     // compute the exclusive base of each warp with a scan across its lanes
-    const uint wca = simd_sum(ca);
-    const uint wct = simd_sum(ct);
+    const uint wca = vsimd_sum(tiisg, ca);
+    const uint wct = vsimd_sum(tiisg, ct);
     if (lane == 0) {
         atomic_store_explicit(&histo[wg],      wca, memory_order_relaxed);
         atomic_store_explicit(&histo[32 + wg], wct, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (tid < 32) {
-        const bool valid = tid < nw;
+    {
+        const bool valid = tid < 32 && tid < nw;
         const uint sa = valid ? atomic_load_explicit(&histo[tid],      memory_order_relaxed) : 0u;
         const uint st = valid ? atomic_load_explicit(&histo[32 + tid], memory_order_relaxed) : 0u;
-        const uint ea = simd_prefix_exclusive_sum(sa);
-        const uint et = simd_prefix_exclusive_sum(st);
+        const uint ea = vsimd_prefix_exclusive_sum(tiisg, sa);
+        const uint et = vsimd_prefix_exclusive_sum(tiisg, st);
         if (valid) {
             atomic_store_explicit(&histo[tid],      ea, memory_order_relaxed);
             atomic_store_explicit(&histo[32 + tid], et, memory_order_relaxed);
         }
-        const uint ta = simd_sum(sa);
-        const uint tt = simd_sum(st);
-        if (tid == 0) {
+        const uint ta = vsimd_sum(tiisg, sa);
+        const uint tt = vsimd_sum(tiisg, st);
+        if (tid == 0) { // the first warp's totals
             *sh_bucket = ta; // total above the threshold
             *sh_above  = tt; // total tied with the threshold
         }
@@ -389,8 +393,8 @@ kernel void kernel_top_k_f32_i32(
     // depend on the thread scheduling. with more tied candidates than remaining
     // slots, the ties are instead ranked in column order with a per-step
     // cross-lane scan, so that the lowest tied indices are the ones kept
-    const uint excl_a = simd_prefix_exclusive_sum(ca);
-    const uint excl_t = simd_prefix_exclusive_sum(ct);
+    const uint excl_a = vsimd_prefix_exclusive_sum(tiisg, ca);
+    const uint excl_t = vsimd_prefix_exclusive_sum(tiisg, ct);
 
     if (tie_total <= top_k - above_total) {
         uint na = 0;
@@ -414,16 +418,20 @@ kernel void kernel_top_k_f32_i32(
             }
         }
 
+        // every warp steps as far as the longest one (its lane exchanges must stay uniform across the
+        // threadgroup); a step past this warp's chunk contributes nothing
+        const uint nstep_max = (((ncols + nw - 1) / nw) + 31) >> 5;
+
         uint tt = 0; // tied elements in the earlier steps of this warp
-        for (uint s = 0; s < nstep; ++s) {
+        for (uint s = 0; s < nstep_max; ++s) {
             const uint i   = wlo + 32u*s + lane;
             const bool ok  = i < whi;
             const bool t   = ok && ggml_top_k_f2ui(src0_row[i]) == threshold;
-            const uint pos = base_wt + tt + simd_prefix_exclusive_sum((uint) t);
+            const uint pos = base_wt + tt + vsimd_prefix_exclusive_sum(tiisg, (uint) t);
             if (t && pos < top_k) {
                 dst_row[pos] = (int32_t) i;
             }
-            tt += simd_sum((uint) t);
+            tt += vsimd_sum(tiisg, (uint) t);
         }
     }
 }
@@ -437,7 +445,9 @@ kernel void kernel_topk_moe_f32(
         device      int32_t * ids,
         device const float * probs_bias,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+
     const int row = (int) tgpig.x;
     if (row >= args.ne01) {
         return;
@@ -479,14 +489,14 @@ kernel void kernel_topk_moe_f32(
         FOR_UNROLL (int i = 0; i < n_per_lane; ++i) {
             max_val = max(max_val, wt[i]);
         }
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
 
         float sum_val = 0.0f;
         FOR_UNROLL (int i = 0; i < n_per_lane; ++i) {
             wt[i] = exp(wt[i] - max_val);
             sum_val += wt[i];
         }
-        sum_val = simd_sum(sum_val);
+        sum_val = vsimd_sum(tiisg, sum_val);
 
         const float inv_sum = 1.0f / sum_val;
         FOR_UNROLL (int i = 0; i < n_per_lane; ++i) {
@@ -521,9 +531,9 @@ kernel void kernel_topk_moe_f32(
         }
 
         FOR_UNROLL (int mask = 16; mask > 0; mask >>= 1) {
-            const float val    = simd_shuffle_xor(best_val, mask);
-            const float key    = simd_shuffle_xor(best_key, mask);
-            const int   expert = simd_shuffle_xor(best_expert, mask);
+            const float val    = vsimd_shuffle_xor(tiisg, best_val, mask);
+            const float key    = vsimd_shuffle_xor(tiisg, best_key, mask);
+            const int   expert = vsimd_shuffle_xor(tiisg, best_expert, mask);
             if (key > best_key || (key == best_key && expert < best_expert)) {
                 best_val    = val;
                 best_key    = key;
@@ -551,7 +561,7 @@ kernel void kernel_topk_moe_f32(
     }
 
     if (FC_topk_moe_with_norm) {
-        wt_sum = simd_sum(wt_sum);
+        wt_sum = vsimd_sum(tiisg, wt_sum);
         wt_sum = max(wt_sum, args.clamp) + args.bias;
         const float inv = 1.0f / wt_sum;
         FOR_UNROLL (int i = 0; i < n_per_lane; ++i) {

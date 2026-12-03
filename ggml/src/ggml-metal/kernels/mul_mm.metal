@@ -162,7 +162,10 @@ kernel void kernel_mul_mm(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
 
     // sa holds NR0 x NK = 64 x 32 staged values of S0; sb follows it. Sized by S0 so a
     // float-staged instantiation (training: gradients exceed half's range) lays out right;
@@ -301,19 +304,19 @@ kernel void kernel_mul_mm(
         threadgroup const S1 * lsmb = (sb + 2*64*(sgitg/2));
 
         FOR_UNROLL (short ik = 0; ik < NK/8; ik++) {
-            simdgroup_barrier(mem_flags::mem_none);
+            vsimd_barrier(tiisg);
 
             FOR_UNROLL (short i = 0; i < 4; i++) {
                 simdgroup_load(ma[i], lsma + 64*i, 8, 0, false);
             }
 
-            simdgroup_barrier(mem_flags::mem_none);
+            vsimd_barrier(tiisg);
 
             FOR_UNROLL (short i = 0; i < 2; i++) {
                 simdgroup_load(mb[i], lsmb + 64*i, 8, 0, false);
             }
 
-            simdgroup_barrier(mem_flags::mem_none);
+            vsimd_barrier(tiisg);
 
             FOR_UNROLL (short i = 0; i < 8; i++){
                 simdgroup_multiply_accumulate(mc[i], mb[i/4], ma[i%4], mc[i]);
@@ -562,8 +565,10 @@ kernel void kernel_mul_mm_id(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     threadgroup S0 * sa = (threadgroup S0 *)(shmem);
     threadgroup S1 * sb = (threadgroup S1 *)(shmem + 4096);
 
@@ -813,19 +818,19 @@ kernel void kernel_mul_mm_id(
             threadgroup const S1 * lsmb = (sb + 2*64*(sgitg/2));
 
             FOR_UNROLL (short ik = 0; ik < NK/8; ik++) {
-                simdgroup_barrier(mem_flags::mem_none);
+                vsimd_barrier(tiisg);
 
                 FOR_UNROLL (short i = 0; i < 4; i++) {
                     simdgroup_load(ma[i], lsma + 64*i, 8, 0, false);
                 }
 
-                simdgroup_barrier(mem_flags::mem_none);
+                vsimd_barrier(tiisg);
 
                 FOR_UNROLL (short i = 0; i < 2; i++) {
                     simdgroup_load(mb[i], lsmb + 64*i, 8, 0, false);
                 }
 
-                simdgroup_barrier(mem_flags::mem_none);
+                vsimd_barrier(tiisg);
 
                 FOR_UNROLL (short i = 0; i < 8; i++){
                     simdgroup_multiply_accumulate(mc[i], mb[i/4], ma[i%4], mc[i]);

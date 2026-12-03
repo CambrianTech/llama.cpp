@@ -204,7 +204,9 @@ kernel void kernel_flash_attn_ext_blk(
         device const char * mask,
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+
     // block size C x Q
     const int32_t Q = FC_flash_attn_ext_blk_nqptg;
     const int32_t C = FC_flash_attn_ext_blk_ncpsg;
@@ -234,8 +236,8 @@ kernel void kernel_flash_attn_ext_blk(
             mask_src += args.nb31/2;
         }
 
-        mmin = simd_min(mmin);
-        mmax = simd_max(mmax);
+        mmin = vsimd_min(tiisg, mmin);
+        mmax = vsimd_max(tiisg, mmax);
 
         if (mmax > -MAXHALF) {
             if (mmin == 0.0 && mmax == 0.0) {
@@ -262,7 +264,8 @@ kernel void kernel_flash_attn_ext_vec_idx(
         device       int  * idx,
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort  tiitg[[thread_index_in_threadgroup]],
-        ushort3 ntg[[threads_per_threadgroup]]) {
+        ushort3 ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_TID(ushort)) {
     constexpr short NW = N_SIMDWIDTH;
     constexpr short NLOCAL = 32; // max finite positions kept in registers per thread
 
@@ -295,13 +298,13 @@ kernel void kernel_flash_attn_ext_vec_idx(
         }
     }
 
-    const short sgitg = tiitg/NW;
-    const short tiisg = tiitg%NW;
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const short sgitg = tiisg.group;
 
     threadgroup int tcount[8];
 
     // simd_sum is a collective: all lanes must evaluate it
-    const int sg_sum = simd_sum(cnt);
+    const int sg_sum = vsimd_sum(tiisg, cnt);
     if (tiisg == 0) {
         tcount[sgitg] = sg_sum;
     }
@@ -322,7 +325,7 @@ kernel void kernel_flash_attn_ext_vec_idx(
     // exclusive prefix scan of the per-thread counts within the simdgroup
     int incl = cnt;
     for (int d = 1; d < NW; d <<= 1) {
-        const int v = simd_shuffle_up(incl, d);
+        const int v = vsimd_shuffle_up(tiisg, incl, d);
         if (tiisg >= d) {
             incl += v;
         }
@@ -366,8 +369,10 @@ kernel void kernel_flash_attn_ext_vec_reduce(
         device  const char * htmp,
         device        char * dst,
         uint   tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 #define NWG (FC_flash_attn_ext_vec_reduce_NWG)
 #define DV  (FC_flash_attn_ext_vec_reduce_DV)
 
@@ -380,10 +385,10 @@ kernel void kernel_flash_attn_ext_vec_reduce(
     float S = ss[rid*(2*NWG) + 2*iwg + 0];
     float M = ss[rid*(2*NWG) + 2*iwg + 1];
 
-    const float m  = simd_max(M);
+    const float m  = vsimd_max(tiisg, M);
     const float ms = exp(M - m);
 
-    S = simd_sum(S*ms);
+    S = vsimd_sum(tiisg, S*ms);
     S = S == 0.0f ? 0.0f : 1.0f/S;
 
     const short DV4 = DV/4;
@@ -392,7 +397,7 @@ kernel void kernel_flash_attn_ext_vec_reduce(
     device       float4 * dst4  = (device       float4 *) dst  + rid*DV4;
 
     for (short i = sgitg; i < DV4; i += NWG) {
-        const float4 v = simd_sum(htmp4[i*NWG + iwg]*ms);
+        const float4 v = vsimd_sum(tiisg, htmp4[i*NWG + iwg]*ms);
 
         if (iwg == 0) {
             dst4[i] = v*S;
@@ -418,8 +423,10 @@ kernel void kernel_lightning_indexer(
         device       char * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     constexpr short DK    = OP_LIGHTNING_INDEXER_DK;
     const     short NH    = FC_lightning_indexer_nh;
     constexpr short NHPTG = OP_LIGHTNING_INDEXER_NHPTG;
@@ -519,7 +526,7 @@ kernel void kernel_lightning_indexer(
             threadgroup float * pqk = sqk + sgitg*NHPTG*NKPSG;
 
             simdgroup_store(mqk, pqk, NKPSG, 0, false);
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+            vsimd_barrier(tiisg);
 
             // one lane per key: ReLU, apply the head weight and accumulate over the head tile
             if (tiisg < NKPSG) {

@@ -834,6 +834,10 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
 
 struct ggml_metal_encoder {
     id<MTLComputeCommandEncoder> obj;
+
+    // the simdgroup width the current pipeline was compiled at (threadExecutionWidth): the compiler
+    // picks it per pipeline, e.g. 8, 16 or 32 on Intel GPUs and 64 on AMD GCN
+    int simd_width;
 };
 
 ggml_metal_encoder_t ggml_metal_encoder_init(ggml_metal_cmd_buf_t cmd_buf_raw, bool concurrent) {
@@ -873,6 +877,8 @@ void ggml_metal_encoder_set_pipeline(ggml_metal_encoder_t encoder, struct ggml_m
     }
 
     [encoder->obj setComputePipelineState:pipeline.pipeline->obj];
+
+    encoder->simd_width = (int) pipeline.pipeline->obj.threadExecutionWidth;
 }
 
 void ggml_metal_encoder_set_bytes(ggml_metal_encoder_t encoder, void * data, size_t size, int idx) {
@@ -891,6 +897,12 @@ void ggml_metal_encoder_set_threadgroup_memory_size(ggml_metal_encoder_t encoder
 }
 
 void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int tg0, int tg1, int tg2, int tptg0, int tptg1, int tptg2) {
+    // the virtual-simdgroup scratch: on a pipeline narrower than 32 lanes, one float per thread through
+    // which the lanes of a 32-lane virtual simdgroup exchange values (kernels/common.h, ggml_vsimd)
+    const size_t n_threads = (size_t) tptg0*tptg1*tptg2;
+    const size_t vsimd_bytes = encoder->simd_width < 32 ? GGML_PAD(n_threads*sizeof(float), 16) : 16;
+    [encoder->obj setThreadgroupMemoryLength:vsimd_bytes atIndex:GGML_METAL_VSIMD_TG];
+
     [encoder->obj dispatchThreadgroups:MTLSizeMake(tg0, tg1, tg2) threadsPerThreadgroup:MTLSizeMake(tptg0, tptg1, tptg2)];
 }
 
@@ -1184,8 +1196,11 @@ ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) 
                 dev->props.is_integrated = false;
 #endif
 
+                // SIMD-scoped reductions: Apple7+, and the Mac2 family (Intel and AMD GPUs in Macs) per Apple's
+                // feature set tables; the kernels' virtual simdgroup (kernels/common.h) runs them at any width
                 dev->props.has_simdgroup_reduction  = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
                 dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
+                dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMac2];
 
                 dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
                 dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
@@ -1808,8 +1823,12 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
             return has_simdgroup_reduction && ggml_is_contiguous(op->src[0]);
         case GGML_OP_TRI:
             return ggml_is_contiguous_rows(op->src[0]);
-        case GGML_OP_SUM_ROWS:
         case GGML_OP_CUMSUM:
+            // a row longer than the square of the block width this device's pipeline runs does not fit the
+            // two-level scan (1024 threads on Apple GPUs, fewer on a pipeline compiled narrower than 32 lanes)
+            return has_simdgroup_reduction && ggml_is_contiguous_rows(op->src[0]) &&
+                   ggml_metal_op_cumsum_fits(ggml_metal_device_get_library(dev), op);
+        case GGML_OP_SUM_ROWS:
         case GGML_OP_MEAN:
         case GGML_OP_SOFT_MAX:
         case GGML_OP_L2_NORM:

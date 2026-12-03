@@ -18,7 +18,10 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst_fuse,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 #define K   FC_gated_delta_net_K
@@ -72,6 +75,65 @@ kernel void kernel_gated_delta_net_impl(
     const device float * state_out = fused ? (device float *)dst_fuse : (device float *)dst + attn_size;
     const uint slot_stride = fused ? (uint)args.nb_out : state_size_per_snap;
 
+<<<<<<< HEAD
+=======
+    // replay: pending tokens to run before the new ones (see ggml_gated_delta_net_ext)
+    if (FC_gated_delta_net_rep) {
+        const int n_r = ((device const int32_t *) n_rep)[i23];
+
+        device const char * pk_ptr  = pk  + i23*args.nb63 + i11*args.nb61;
+        device const char * pv_ptr  = pv  + i23*args.nb73 + i21*args.nb71;
+        device const char * pgb_ptr = pgb + i23*args.nb83 + i21*args.nb81;
+
+        for (int t = 0; t < n_r; t++) {
+            device const float * k_t = (device const float *) (pk_ptr  + t*args.nb62);
+            device const float * g_t = (device const float *) (pgb_ptr + t*args.nb82);
+
+            const float v_t    = ((device const float *) (pv_ptr + t*args.nb72))[i20];
+            const float beta_t = *(device const float *) (pgb_ptr + (args.n_pend + t)*args.nb82);
+
+            // same update as below, without the attention output
+            float s_k = 0.0f;
+
+            if (G == 1) {
+                const float g_exp = exp(g_t[0]);
+
+                FOR_UNROLL (short j = 0; j < NSG; j++) {
+                    const short is = tx*NSG + j;
+                    ls[j] *= g_exp;
+
+                    s_k += ls[j]*k_t[is];
+                }
+            } else {
+                // KDA
+                FOR_UNROLL (short j = 0; j < NSG; j++) {
+                    const short is = tx*NSG + j;
+                    ls[j] *= exp(g_t[is]);
+
+                    s_k += ls[j]*k_t[is];
+                }
+            }
+
+            s_k = vsimd_sum(tiisg, s_k);
+
+            const float d = (v_t - s_k)*beta_t;
+
+            FOR_UNROLL (short j = 0; j < NSG; j++) {
+                const short is = tx*NSG + j;
+                ls[j] += k_t[is]*d;
+            }
+        }
+
+        if (args.keep) {
+            device float * dst_state = (device float *)state_out + state_out_base;
+            FOR_UNROLL (short j = 0; j < NSG; j++) {
+                const short is = tx*NSG + j;
+                dst_state[is] = ls[j];
+            }
+        }
+    }
+
+>>>>>>> b06f7813e (metal: run every kernel at any simdgroup width through a virtual 32-lane simdgroup)
     for (short t = 0; t < args.ne22; t++) {
         float s_k = 0.0f;
 
@@ -94,7 +156,7 @@ kernel void kernel_gated_delta_net_impl(
             }
         }
 
-        s_k = simd_sum(s_k);
+        s_k = vsimd_sum(tiisg, s_k);
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
@@ -107,7 +169,7 @@ kernel void kernel_gated_delta_net_impl(
             y += ls[j]*q_ptr[is];
         }
 
-        y = simd_sum(y);
+        y = vsimd_sum(tiisg, y);
 
         if (tx == 0) {
             dst_attn[t*args.ne21*S_v] = y*scale;
@@ -168,7 +230,10 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst_fuse,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 
@@ -216,13 +281,13 @@ kernel void kernel_gated_delta_net_impl(
             *ls *= exp(gt_ptr[tx]);
         }
 
-        const float s_k = simd_sum(dot(*ls, kt_ptr[tx]));
+        const float s_k = vsimd_sum(tiisg, dot(*ls, kt_ptr[tx]));
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
         *ls += kt_ptr[tx]*d;
 
-        const float y = simd_sum(dot(*ls, qt_ptr[tx]));
+        const float y = vsimd_sum(tiisg, dot(*ls, qt_ptr[tx]));
 
         if (tx == 0) {
             *dst_attn = y*scale;

@@ -15,9 +15,11 @@ kernel void kernel_norm_fuse_impl(
         threadgroup float * shmem_f32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     if (sgitg == 0) {
         shmem_f32[tiisg] = 0.0f;
     }
@@ -39,7 +41,7 @@ kernel void kernel_norm_fuse_impl(
         sumft += x[i00];
     }
     sumf = dot(sumft, T(1.0f));
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -50,7 +52,7 @@ kernel void kernel_norm_fuse_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sumf = shmem_f32[tiisg];
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     const float mean = sumf/args.ne00;
 
@@ -61,7 +63,7 @@ kernel void kernel_norm_fuse_impl(
         y[i00] = x[i00] - mean;
         sumf += dot(y[i00], y[i00]);
     }
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -72,7 +74,7 @@ kernel void kernel_norm_fuse_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sumf = shmem_f32[tiisg];
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     const float variance = sumf/args.ne00;
 
@@ -117,9 +119,11 @@ kernel void kernel_rms_norm_fuse_impl(
         threadgroup float * shmem_f32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     if (sgitg == 0) {
         shmem_f32[tiisg] = 0.0f;
     }
@@ -139,7 +143,7 @@ kernel void kernel_rms_norm_fuse_impl(
     for (int i00 = tpitg.x; i00 < args.ne00_t; i00 += ntg.x) {
         sumf += dot(x[i00], x[i00]);
     }
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -150,7 +154,7 @@ kernel void kernel_rms_norm_fuse_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sumf = shmem_f32[tiisg];
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     const float mean  = sumf/args.ne00;
     const float scale = 1.0f/sqrt(mean + args.eps);
@@ -191,9 +195,11 @@ kernel void kernel_l2_norm_impl(
         threadgroup float * shmem_f32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int i03 = tgpig.z;
     const int i02 = tgpig.y;
     const int i01 = tgpig.x;
@@ -211,7 +217,7 @@ kernel void kernel_l2_norm_impl(
     for (int i00 = tpitg.x; i00 < args.ne00; i00 += ntg.x) {
         sumf += dot(x[i00], x[i00]);
     }
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -222,7 +228,7 @@ kernel void kernel_l2_norm_impl(
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     sumf = shmem_f32[tiisg];
-    sumf = simd_sum(sumf);
+    sumf = vsimd_sum(tiisg, sumf);
 
     const float scale = 1.0f/max(sqrt(sumf), args.eps);
 
@@ -245,9 +251,11 @@ kernel void kernel_group_norm_f32(
         threadgroup float  * buf [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int64_t ne00 = args.ne00;
     const int64_t ne01 = args.ne01;
     const int64_t ne02 = args.ne02;
@@ -287,7 +295,7 @@ kernel void kernel_group_norm_f32(
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tmp = simd_sum(tmp);
+    tmp = vsimd_sum(tiisg, tmp);
     if (ntg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = 0.0f;
@@ -302,7 +310,7 @@ kernel void kernel_group_norm_f32(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         tmp = buf[tiisg];
-        tmp = simd_sum(tmp);
+        tmp = vsimd_sum(tiisg, tmp);
     }
 
     const float mean = tmp / gs;
@@ -331,7 +339,7 @@ kernel void kernel_group_norm_f32(
         }
     }
 
-    tmp = simd_sum(tmp);
+    tmp = vsimd_sum(tiisg, tmp);
     if (ntg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = 0.0f;
@@ -346,7 +354,7 @@ kernel void kernel_group_norm_f32(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         tmp = buf[tiisg];
-        tmp = simd_sum(tmp);
+        tmp = vsimd_sum(tiisg, tmp);
     }
 
     const float variance = tmp / gs;
