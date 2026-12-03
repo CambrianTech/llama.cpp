@@ -56,8 +56,10 @@ llama_persona_move llama_context::persona_save(llama_seq_id seq_id, llama_person
     // only a save that reads her rows on the CPU waits, and only for the last work on her sequence
     fences.before_cpu(seq_id, memory->persona_save_access(seq_id, out));
     // the check may grow her host rows on the CPU: her copies still queued from her last move land first
+    const uint64_t waits_before = out.pending.waits();
     out.pending.settle();
     out.moved = {};
+    out.moved.waited = out.pending.waits() - waits_before;
     const llama_persona_move checked = memory->persona_check_save(seq_id, out);
     if (checked != llama_persona_move::done) {
         return checked;
@@ -224,7 +226,7 @@ llama_pos llama_persona_checkpoint_pos(const llama_persona_checkpoint * checkpoi
 
 llama_persona_traffic_receipt llama_persona_last_move(const llama_persona * persona) {
     const auto & m = persona->blocks.moved;
-    return { m.kv, m.rs, m.kept_rows };
+    return { m.kv, m.rs, m.kept_rows, m.waited };
 }
 
 bool llama_persona_settle(const llama_persona * persona) {

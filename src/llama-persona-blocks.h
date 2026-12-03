@@ -125,6 +125,7 @@ struct llama_persona_traffic {
     uint64_t kv        = 0; // attention rows copied
     uint64_t rs        = 0; // recurrent rows copied
     uint64_t kept_rows = 0; // attention rows a save did not copy: the stream still held them as she was loaded
+    uint64_t waited    = 0; // backends this move waited on for her previous move's copies (0: they had landed)
 };
 
 struct llama_persona_blocks {
