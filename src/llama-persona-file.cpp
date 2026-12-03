@@ -35,7 +35,7 @@ namespace {
 constexpr uint32_t MAGIC   = 0x31425043; // "CPB1"
 // 2: the stop's generation, and where her attention rows are (in her attached storage, or in this record).
 // 1 is read as a record holding her rows with no generation: the one migration of minds a format-1 stop preserved.
-constexpr uint32_t VERSION = 2;
+constexpr uint32_t VERSION = 3; // recurrent layout describes one saved cell
 constexpr uint8_t ROWS_IN_RECORD  = 0;
 constexpr uint8_t ROWS_IN_STORAGE = 1;
 // one occupied cell on disk: index (u32), position, 2D extension x and y (i32 each), whether her sequence holds it (u8)
@@ -214,7 +214,7 @@ int32_t llama_persona_write_file(const llama_persona * persona, const char * pat
     w.put<uint64_t>(b.owner_epoch);
     w.put<int32_t>(b.seq);
     w.put<uint64_t>(b.kv_rows); // not the stream size: a restart's window may differ
-    w.put<uint64_t>(b.rs_layout);
+    w.put<uint64_t>(b.rs_rows);
     w.put<uint64_t>(generation);
     // attention: where her rows are, then her occupied cells (position, 2D extension, whether her sequence holds it).
     // In attached storage they are already in the caller's file: the record names its bytes and carries none of them.
@@ -286,7 +286,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     const auto mismatch = (int32_t) llama_persona_move::file_mismatch;
     const uint32_t magic = r.get<uint32_t>();
     const uint32_t version = r.get<uint32_t>();
-    if (!r.ok || magic != MAGIC || (version != VERSION && version != 1)) {
+    if (!r.ok || magic != MAGIC || version < 1 || version > VERSION) {
         return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     const uint64_t owner = r.get<uint64_t>();
@@ -301,13 +301,13 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
     }
     // this memory's rows only: the row format (layers, types, widths) and the recurrent layout her prepared blocks carry;
     // the stream size may differ, and she fits when her rows and every cell she occupies are inside this stream
-    if (r.get<uint64_t>() != b.kv_rows || r.get<uint64_t>() != b.rs_layout || !r.ok) {
+    if (r.get<uint64_t>() != b.kv_rows || !b.accepts_recorded_rs(r.get<uint64_t>(), version < 3) || !r.ok) {
         return r.ok ? mismatch : io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // format 2: this stop's record only, and where her rows are. A record whose rows are in storage binds only to attached
     // storage of exactly the bytes it names (her own file, mapped by the caller); one whose rows are here fills any storage.
     uint8_t rows_in = ROWS_IN_RECORD;
-    if (version == VERSION) {
+    if (version >= 2) {
         const uint64_t written_in = r.get<uint64_t>();
         rows_in = r.get<uint8_t>();
         const uint64_t storage_bytes = r.get<uint64_t>();
@@ -430,7 +430,7 @@ int32_t llama_persona_read_file(llama_persona * persona, const char * path, uint
 namespace {
 
 constexpr uint32_t CHECKPOINT_MAGIC   = 0x314B5043; // "CPK1"
-constexpr uint32_t CHECKPOINT_VERSION = 1;
+constexpr uint32_t CHECKPOINT_VERSION = 2; // same one-cell geometry as its record
 
 } // namespace
 
@@ -464,7 +464,7 @@ static int32_t checkpoint_write_file(const llama_persona * persona, const llama_
     w.put(CHECKPOINT_VERSION);
     w.put<uint64_t>(b.owner);
     w.put<uint64_t>(b.owner_epoch);
-    w.put<uint64_t>(b.rs_layout);
+    w.put<uint64_t>(b.rs_rows);
     w.put<uint64_t>(generation);
     w.put<llama_pos>(c.pos);
     w.put<uint8_t>(c.rs.has_state ? 1 : 0);
@@ -504,8 +504,8 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
         return io_failed(b, LLAMA_PERSONA_IO_READ, r.os_error());
     }
     // hers, of this stop, for this memory, at a position her restored cells hold
-    if (magic != CHECKPOINT_MAGIC || version != CHECKPOINT_VERSION || owner != b.owner || epoch != b.owner_epoch ||
-        layout != b.rs_layout || written != generation || pos < 0 || b.seq < 0 || pos > b.kv.cells.seq_pos_max(b.seq)) {
+    if (magic != CHECKPOINT_MAGIC || version < 1 || version > CHECKPOINT_VERSION || owner != b.owner || epoch != b.owner_epoch ||
+        !b.accepts_recorded_rs(layout, version == 1) || written != generation || pos < 0 || b.seq < 0 || pos > b.kv.cells.seq_pos_max(b.seq)) {
         return mismatch;
     }
     // every row length from this memory's geometry (persona_prepare), never one the file claims
@@ -526,7 +526,7 @@ static int32_t checkpoint_read_file(llama_persona * persona, const char * path, 
     c.owner        = llama_persona_identity { owner, epoch };
     c.lineage      = b.kv.cells.lineage();
     c.mark         = std::move(mark);
-    c.rs_layout    = layout;
+    c.rs_layout    = b.rs_layout;
     c.rs.has_state = has_state;
     c.rs.pos       = rs_pos;
     c.rs.rs_idx    = rs_idx;

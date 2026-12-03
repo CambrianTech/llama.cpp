@@ -172,7 +172,8 @@ private:
 
     // this memory's persona layout fingerprint, computed once at construction (the allocation layout is immutable)
     uint64_t persona_layout_id = 0;
-    uint64_t compute_persona_layout() const;
+    uint64_t persona_row_layout_id = 0;
+    uint64_t compute_persona_layout(uint32_t cells) const;
     std::vector<llama_persona_memory> persona_own;        // per layer r, s, p: this memory's own, before its first view
     llama_rs_storage *                persona_viewed = nullptr; // the mind's storage this memory views now, or nullptr
     const llama_persona_copier *      persona_copier = nullptr; // how her rows move without storage of her own (the context's)
