@@ -1203,6 +1203,11 @@ ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) 
                 dev->props.has_simdgroup_reduction |= [dev->mtl_device supportsFamily:MTLGPUFamilyMac2];
 
                 dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
+
+                // concurrent dispatch relies on memoryBarrierWithScope: ordering the dispatches around it; an AMD
+                // Radeon Pro 560X does not (TOPK_MOE, ARGSORT, SHORT_CONV, MUL_MAT_FUSION fail with a barrier before
+                // every node and pass serially), and an Intel UHD 630 runs no faster with it, so Apple GPUs only
+                dev->props.has_concurrent_dispatch = [dev->mtl_device supportsFamily:MTLGPUFamilyApple1];
                 dev->props.has_unified_memory = dev->mtl_device.hasUnifiedMemory;
 
                 dev->props.has_bfloat  = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal3_GGML];
@@ -1409,6 +1414,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) 
 
                 GGML_LOG_INFO("%s: simdgroup reduction   = %s\n", __func__, dev->props.has_simdgroup_reduction ? "true" : "false");
                 GGML_LOG_INFO("%s: simdgroup matrix mul. = %s\n", __func__, dev->props.has_simdgroup_mm        ? "true" : "false");
+                GGML_LOG_INFO("%s: concurrent dispatch   = %s\n", __func__, dev->props.has_concurrent_dispatch ? "true" : "false");
                 GGML_LOG_INFO("%s: has unified memory    = %s\n", __func__, dev->props.has_unified_memory      ? "true" : "false");
                 GGML_LOG_INFO("%s: has bfloat            = %s\n", __func__, dev->props.has_bfloat              ? "true" : "false");
                 GGML_LOG_INFO("%s: has tensor            = %s\n", __func__, dev->props.has_tensor              ? "true" : "false");

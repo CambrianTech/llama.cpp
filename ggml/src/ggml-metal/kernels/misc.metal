@@ -392,7 +392,9 @@ kernel void kernel_timestep_embedding_f32(
         embed_data[j + half_] = sin(arg);
     }
 
-    if (args.dim % 2 != 0 && tpitg.x == 0) {
+    // an odd dim pads one zero; tested as 2*half_ < dim, since AMD's compiler takes args.dim % 2 != 0 as true for
+    // an even dim and the zero then lands on the next row's first element
+    if (2*half_ < args.dim && tpitg.x == 0) {
         embed_data[2 * half_] = 0.f;
     }
 }
