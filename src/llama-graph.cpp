@@ -1924,13 +1924,19 @@ ggml_tensor * llm_graph_context::get_input_scale(const ggml_tensor * w) const {
 
 ggml_tensor * llm_graph_context::build_lm_head(ggml_tensor * cur) const {
     const uint32_t K = cparams.n_lm_head_candidates;
-    // the exact head when the two-pass head is off; for a graph with no output rows (the scheduler's reserve builds
-    // one): there is nothing to rank, and a zero-row set_rows is undefined; and when the head carries a weight scale,
-    // an input scale or a Hadamard fold: the coarse copy is quantized from the stored rows alone, so it could not
-    // rank what build_lora_mm computes
-    const bool transformed = get_weight_scale(model.output) != nullptr || get_input_scale(model.output) != nullptr ||
-                             (hdmd && hdmd->rot.find(model.output) != hdmd->rot.end());
-    if (K == 0 || lm_head_coarse == nullptr || cur->ne[1] == 0 || transformed) {
+    // the exact head when the two-pass head is off, and for a graph with no output rows (the scheduler's reserve
+    // builds one): there is nothing to rank, and a zero-row set_rows is undefined. A head with a weight scale, an
+    // input scale or a Hadamard fold never reaches here with a coarse copy: llama_lm_head_coarse refuses it.
+    // Two passes only when they read fewer weight bytes than the exact head: the coarse copy plus K exact rows
+    // per output token. A long batch (prefill, the scheduler's reserve of n_ubatch outputs) takes the exact head,
+    // so its gathered f32 rows never size the compute buffer: measured on the M5 (Fable, 2026-12-04 20:28Z), the
+    // buffer was 505 MiB at K=0, 4,601 MiB at K=1024 and 16,897 MiB at K=4096 (OOM on the live node) before this
+    // rule, 505 MiB at every K after it, speed and greedy output unchanged
+    const int64_t n_out = cur->ne[1];
+    const size_t  exact_bytes    = ggml_nbytes(model.output);
+    const size_t  two_pass_bytes = lm_head_coarse == nullptr ? exact_bytes :
+        ggml_nbytes(lm_head_coarse) + (size_t) K * n_out * model.output->nb[1];
+    if (K == 0 || lm_head_coarse == nullptr || n_out == 0 || two_pass_bytes >= exact_bytes) {
         return build_lora_mm(model.output, cur);
     }
     // a LoRA on the head is refused when adapters attach (llama_set_adapters_lora); the coarse copy carries no delta

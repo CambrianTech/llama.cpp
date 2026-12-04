@@ -22,6 +22,13 @@ llama_lm_head_coarse::llama_lm_head_coarse(const llama_model & model, ggml_type 
 
     const int64_t n_embd  = head->ne[0];
     const int64_t n_vocab = head->ne[1];
+    // a quantized copy of the stored rows ranks only a head read as stored: a weight scale, an input scale or a
+    // Hadamard fold (build_lora_mm applies them) would rank the wrong products, so such a head gets no coarse copy
+    // and the request is refused here, loudly, rather than served by the exact head in silence
+    if (model.w_scales.get(head) != nullptr || model.w_scales.get_input(head) != nullptr ||
+        model.hdmd.rot.find(head) != model.hdmd.rot.end()) {
+        throw std::runtime_error("two-pass LM head: the output head carries a weight scale, an input scale or a Hadamard fold; use the exact head (--lm-head-candidates 0)");
+    }
     if (n_embd % ggml_blck_size(type) != 0) {
         throw std::runtime_error(format("two-pass LM head: n_embd %lld is not a multiple of the %s block size", (long long) n_embd, ggml_type_name(type)));
     }
@@ -40,11 +47,7 @@ llama_lm_head_coarse::llama_lm_head_coarse(const llama_model & model, ggml_type 
         return;
     }
 
-    // the head's rows, dequantized; a per-tensor scale (output_s) is folded in so the coarse logits carry it too
-    float scale = 1.0f;
-    if (model.output_s) {
-        ggml_backend_tensor_get(model.output_s, &scale, 0, sizeof(float));
-    }
+    // the head's rows, dequantized
     std::vector<uint8_t> raw(ggml_nbytes(head));
     ggml_backend_tensor_get(head, raw.data(), 0, raw.size());
     const size_t row_bytes = ggml_row_size(head->type, n_embd);
@@ -67,9 +70,6 @@ llama_lm_head_coarse::llama_lm_head_coarse(const llama_model & model, ggml_type 
                     memcpy(dst, src, n_embd * sizeof(float));
                 } else {
                     traits->to_float(src, dst, n_embd);
-                }
-                if (scale != 1.0f) {
-                    for (int64_t i = 0; i < n_embd; ++i) dst[i] *= scale;
                 }
             }
             ggml_quantize_chunk(type, rows.data(), q.data() + (size_t) r0 * q_row, 0, r1 - r0, n_embd, nullptr);
