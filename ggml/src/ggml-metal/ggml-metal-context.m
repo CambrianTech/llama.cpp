@@ -504,6 +504,10 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
     // keep the memory wired
     ggml_metal_device_rsets_keep_alive(ctx->dev);
 
+    if (ggml_metal_timing_per_op()) { // Continuum fork: GGML_METAL_TIMING=2, one kernel per buffer (ggml-metal-timing-ops.m)
+        return (enum ggml_status) ggml_metal_timing_run_per_op(ctx->dev, gf, ctx->finfo);
+    }
+
     // submit the ggml compute graph to the GPU by creating command buffers and encoding the ops in them
     // the first n_main nodes are encoded and submitted for processing directly by the calling thread
     // while these nodes are processing, we start n_cb threads to enqueue the rest of the nodes
