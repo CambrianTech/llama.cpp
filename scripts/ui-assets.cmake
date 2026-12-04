@@ -536,11 +536,8 @@ function(hf_download version out_var out_resolved)
     if(NOT "${version}" STREQUAL "")
         list(APPEND candidates "${version}")
     endif()
-<<<<<<< HEAD
-=======
     list(APPEND candidates "latest")
     list(REMOVE_DUPLICATES candidates)
->>>>>>> upstream/master
 
     foreach(resolved ${candidates})
         set(base "https://huggingface.co/buckets/${HF_BUCKET}/resolve/${resolved}")

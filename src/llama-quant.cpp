@@ -3765,16 +3765,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
 
-<<<<<<< HEAD
-    LLAMA_LOG_INFO("%s: model size  = %8.2f MiB (%.2f BPW)\n", __func__, total_size_org/1024.0/1024.0, total_size_org*8.0/ml.n_elements);
-    LLAMA_LOG_INFO("%s: quant size  = %8.2f MiB (%.2f BPW)\n", __func__, total_size_new/1024.0/1024.0, total_size_new*8.0/ml.n_elements);
-    llama_quant_write_resident_manifest(params, fname_out, total_size_new); // Continuum
-=======
     if (!params->dry_run) { close_ofstream(); }
 
     LLAMA_LOG_INFO("%s: model size  = %8.2f MiB (%7.4f BPW)\n", __func__, total_size_org/1024.0/1024.0, total_size_org*8.0/ml.n_elements);
     LLAMA_LOG_INFO("%s: quant size  = %8.2f MiB (%7.4f BPW)\n", __func__, total_size_new/1024.0/1024.0, total_size_new*8.0/ml.n_elements);
->>>>>>> upstream/master
+    llama_quant_write_resident_manifest(params, fname_out, total_size_new); // Continuum
 
     if (!params->imatrix && params->dry_run && will_require_imatrix) {
         LLAMA_LOG_WARN("%s: WARNING: dry run completed successfully, but actually completing this quantization will require an imatrix!\n", __func__);

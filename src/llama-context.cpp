@@ -2526,13 +2526,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         // extract embeddings
-<<<<<<< HEAD
-        if (embd.data && t_embd && n_outputs > 0 && host_outputs) {
-=======
         if (embd.data && t_embd_span) {
             output_embd_spans(ubatch, t_embd_span);
-        } else if (embd.data && t_embd && n_outputs > 0) {
->>>>>>> upstream/master
+        } else if (embd.data && t_embd && n_outputs > 0 && host_outputs) {
             ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 

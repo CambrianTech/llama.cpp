@@ -2017,18 +2017,7 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     // after the NVFP4 default, so that the policy can request a higher precision
     prec_policy.apply(res, w);
 
-<<<<<<< HEAD
-    if (w_s) {
-        const int64_t n_expert = w_s->ne[0];
-        const int64_t n_tokens = cur->ne[2];
-        ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, n_expert, 1);
-        s = ggml_repeat_4d(ctx0, s, 1, n_expert, n_tokens, 1);
-        s = ggml_get_rows(ctx0, s, ids);
-        res = ggml_mul(ctx0, res, s);
-    }
     if (!seq_groups.empty()) { return seq_lora_mm_id(w, cur, ids, res); } // Continuum: each sequence's set (llama-adapter-seq.cpp)
-=======
->>>>>>> upstream/master
     for (const auto & lora : *loras) {
         llama_adapter_lora_weight * lw = lora.first->get_weight(w);
         if (lw == nullptr || !lora_on(lora.first)) {
@@ -3259,11 +3248,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
     ggml_tensor * cur;
 
-<<<<<<< HEAD
-    const bool use_flash_attn = uses_flash_attn(kq_b, sinks, v_mla); // Continuum: a training graph's backward covers plain scaled attention
-=======
-    const bool use_flash_attn = cparams.flash_attn && (!bias || bias_idxs);
->>>>>>> upstream/master
+    const bool use_flash_attn = uses_flash_attn(bias, bias_idxs, sinks, v_mla); // Continuum: a training graph's backward covers plain scaled attention
     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
     if (use_flash_attn) {
         GGML_ASSERT(!bias || bias_idxs);
@@ -3609,14 +3594,9 @@ ggml_tensor * llm_graph_context::build_attn(
     const auto & kq_mask = inp->self_attn_mask.raw;
     const auto & kv_rows = inp->self_attn_mask.rows;
 
-<<<<<<< HEAD
     // Continuum: a training graph attends through its trimmed mask, without upstream's per-sequence rows
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_b, cparams.training ? kq_mask_train : kq_mask, cparams.training ? nullptr : kv_rows, sinks, v_mla, 0, kq_scale, il);
-    cur = build_attn_scale_kv_output(ctx0, mctx_cur, cur, il);
-=======
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
-            mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
->>>>>>> upstream/master
+    ggml_tensor * cur = build_attn_mha(q, k, v, cparams.training ? kq_mask_train : kq_mask, cparams.training ? nullptr : kv_rows,
+            kq_b, nullptr, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
     cb(cur, "kqv_out", il);
 
     if (inp->self_v_rot[il]) {
@@ -4247,12 +4227,9 @@ ggml_tensor * llm_graph_context::build_rs(
            uint32_t   rs_size,
             int32_t   rs_zero,
         const llm_graph_get_rows_fn & get_state_rows,
-<<<<<<< HEAD
-        ggml_tensor * state_write_extra) const {
-=======
                bool   in_place,
-               bool   from_cache) const {
->>>>>>> upstream/master
+               bool   from_cache,
+        ggml_tensor * state_write_extra) const {
 
     GGML_UNUSED(rs_size);
     ggml_tensor * states = ggml_reshape_2d(ctx0, s, state_size, s->ne[1]);
@@ -4270,12 +4247,6 @@ ggml_tensor * llm_graph_context::build_rs(
 
     ggml_tensor * states_all = ggml_get_rows(ctx0, states, state_copy);
 
-<<<<<<< HEAD
-    ggml_tensor * output_states = get_state_rows ?
-        get_state_rows(ctx0, states, state_copy_main) :
-        ggml_view_2d(ctx0, states_all, state_size, n_seqs, states_all->nb[1], 0);
-    train_rs_tap(s, output_states); // Continuum (llama-graph-train.cpp)
-=======
     ggml_tensor * output_states;
     if (get_state_rows) {
         output_states = get_state_rows(ctx0, states, state_copy_main);
@@ -4292,7 +4263,7 @@ ggml_tensor * llm_graph_context::build_rs(
         // view of the cache: all readers must run after the move and before the new states are stored over it
         output_states = ggml_view_2d(ctx0, states, state_size, n_seqs, states->nb[1], rs_head*states->nb[1]);
     }
->>>>>>> upstream/master
+    train_rs_tap(s, output_states); // Continuum (llama-graph-train.cpp)
     ggml_build_forward_expand(gf, output_states);
 
     // copy extra states which won't be changed further (between n_seqs and n_rs)
@@ -4375,7 +4346,9 @@ ggml_tensor * llm_graph_context::build_rs(
     const bool in_place = inp->rs_in_place && !get_state_rows && !gathered;
 
     // the snapshot mode is fixed per context, so the graph shape is stable
-    const bool from_cache = !gathered && !kv_state->get_rs_snapshots();
+    // Continuum: write rows keep a graph reusable across head moves (llama-graph-train.cpp), so its readers cannot view
+    // the cache at this head: they read the gathered states
+    const bool from_cache = !gathered && !kv_state->get_rs_snapshots() && inp->s_write_main == nullptr;
     GGML_ASSERT(get_state_rows || !from_cache || s->type == GGML_TYPE_F32); // the states are read from the cache, the gather is F32
 
     // a custom getter reads the states of the ubatch straight from the cache, so the gather skips the first
@@ -4384,11 +4357,7 @@ ggml_tensor * llm_graph_context::build_rs(
 
     return build_rs(s, state_copy, inp->s_copy_main, state_size, n_seqs,
                     kv_state->get_n_rs(), kv_state->get_head(), kv_state->get_size(), kv_state->get_rs_z(),
-<<<<<<< HEAD
-                    get_state_rows, inp->s_write_extra);
-=======
-                    get_state_rows, in_place, from_cache);
->>>>>>> upstream/master
+                    get_state_rows, in_place, from_cache, inp->s_write_extra);
 }
 
 void llm_graph_context::build_conv_state_store(
@@ -4498,12 +4467,8 @@ ggml_tensor * llm_graph_context::build_rwkv_token_shift_store(
 llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
 
-<<<<<<< HEAD
-    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
-    build_rs_write_rows(inp_rs.get(), mctx_cur->get_recr()); // Continuum (llama-graph-train.cpp)
-=======
     auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, hparams, cparams, mctx_cur->get_recr());
->>>>>>> upstream/master
+    build_rs_write_rows(inp_rs.get(), mctx_cur->get_recr()); // Continuum (llama-graph-train.cpp)
     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
 
     auto inp = std::make_unique<llm_graph_input_mem_hybrid>(cparams, std::move(inp_attn), std::move(inp_rs), mctx_cur);

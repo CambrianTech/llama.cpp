@@ -9010,13 +9010,9 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
     const ggml_tensor * v     = dst->src[2];
     const ggml_tensor * mask  = dst->src[3];
     const ggml_tensor * sinks = dst->src[4];
-<<<<<<< HEAD
-    const ggml_tensor * kv_rows = dst->src[GGML_FA_SRC_KV_ROWS];
-=======
-    const ggml_tensor * kv_rows = dst->src[5];
-    const ggml_tensor * bias      = dst->src[6];
-    const ggml_tensor * bias_idxs = dst->src[7];
->>>>>>> upstream/master
+    const ggml_tensor * kv_rows   = dst->src[GGML_FA_SRC_KV_ROWS];
+    const ggml_tensor * bias      = dst->src[GGML_FA_SRC_BIAS];
+    const ggml_tensor * bias_idxs = dst->src[GGML_FA_SRC_BIAS_IDXS];
 
     GGML_TENSOR_LOCALS(int64_t, neq, q,   ne)
     GGML_TENSOR_LOCALS(size_t,  nbq, q,   nb)
@@ -9315,8 +9311,8 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
     const ggml_tensor * kv_rows = dst->src[GGML_FA_SRC_KV_ROWS];
     const int64_t n_kv_cols = kv_rows ? kv_rows->ne[0] : nek1;
 
-    const ggml_tensor * bias      = dst->src[6];
-    const ggml_tensor * bias_idxs = dst->src[7];
+    const ggml_tensor * bias      = dst->src[GGML_FA_SRC_BIAS];
+    const ggml_tensor * bias_idxs = dst->src[GGML_FA_SRC_BIAS_IDXS];
     const int64_t n_bins = bias ? bias->ne[0] : 0;
 
     int ir = ir0;

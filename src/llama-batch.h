@@ -171,15 +171,10 @@ struct llama_batch_ext {
         int32_t      embd_row = -1; // row of ctx_other's layer input device buffer used as embd, -1 if none
         int32_t      state_row = -1; // row of ctx_state_src's h_nextn device buffer used as state, -1 if none
         bool         output = false; // TODO: have dedicated output flags
-<<<<<<< HEAD
-        int32_t      decision_order = 0; // see llama_batch_ext_set_decision_order()
-        int32_t      decision_group = 0; // see llama_batch_ext_set_decision_group()
-        llama_token  label = -1;          // Continuum: a training target, -1 for none (llama-batch-label.cpp)
-        float        label_weight = 1.0f; // Continuum: the row's weight in the loss
-=======
         int32_t      span = 0; // see llama_batch_ext_set_pool_span()
         int32_t      attn_scope = 0; // see llama_batch_ext_set_attn_scope()
->>>>>>> upstream/master
+        llama_token  label = -1;          // Continuum: a training target, -1 for none (llama-batch-label.cpp)
+        float        label_weight = 1.0f; // Continuum: the row's weight in the loss
         std::unordered_set<llama_seq_id> seq_ids;
         std::array<llama_pos, GGML_MROPE_SECTIONS> pos = {0, 0, 0, 0};
     };

@@ -2270,34 +2270,29 @@ struct test_unary : public test_case {
     }
 
     float grad_eps() override {
-<<<<<<< HEAD
         // 15 suits the piecewise-linear ops over [-150, 150]; exp's slope changes by e^15 over such
         // a step, so EXPM1 takes the smooth ops' convention (test_sin): a small step, the 4-point
         // difference, and an f32-sum tolerance (its range is narrowed above)
+        if (op == GGML_UNARY_OP_TANH) {
+            return 0.15f;
+        }
+        if (op == GGML_UNARY_OP_SIGMOID) {
+            return 0.25f;
+        }
         return op == GGML_UNARY_OP_EXPM1 ? 0.2f : 15.0f;
     }
 
     bool grad_precise() override {
-        return op == GGML_UNARY_OP_EXPM1;
-    }
-
-    double max_maa_err() override {
-        return op == GGML_UNARY_OP_EXPM1 ? 1e-3 : test_case::max_maa_err();
-=======
-        if (op == GGML_UNARY_OP_TANH) {
-            return 0.15f;
-        }
-        return op == GGML_UNARY_OP_SIGMOID ? 0.25f : 15.0f;
-    }
-
-    bool grad_precise() override {
-        return op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH;
+        return op == GGML_UNARY_OP_EXPM1 || op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH;
     }
 
     // f32 rounding of a large summed loss exceeds the tolerance, so only the small cases are grad checked
     int64_t grad_nmax() override {
         return (op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH) ? 64 : test_case::grad_nmax();
->>>>>>> upstream/master
+    }
+
+    double max_maa_err() override {
+        return op == GGML_UNARY_OP_EXPM1 ? 1e-3 : test_case::max_maa_err();
     }
 
     std::vector<float> grad_expect() override {
@@ -3773,15 +3768,11 @@ struct test_bin_bcast : public test_case {
             ggml_set_name(b[i], (std::string("b") + std::to_string(i)).c_str());
         }
 
-<<<<<<< HEAD
         // every binary op's backward sums a broadcast src1's gradient over its repeats (the MoE
-        // router divides n_expert_used weights by one sum per token: ne {1, n, ...} nr {k, 1, ...})
+        // router divides n_expert_used weights by one sum per token: ne {1, n, ...} nr {k, 1, ...});
+        // upstream's converting destination (type_dst) has no backward
         const bool grad_supported = (op == ggml_add || op == ggml_sub || op == ggml_mul || op == ggml_div) &&
-            nf == 1 && !perm1 && !src_overlap;
-=======
-        // The backward pass supports broadcasting only for GGML_ADD:
-        const bool grad_supported = op == ggml_add && type_dst == GGML_TYPE_COUNT && ggml_are_same_shape(a, b[0]) && nf == 1 && !perm1;
->>>>>>> upstream/master
+            type_dst == GGML_TYPE_COUNT && nf == 1 && !perm1 && !src_overlap;
         if (grad_supported) {
             ggml_set_param(a);
             ggml_set_param(b[0]);
@@ -16494,7 +16485,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_moe_reduce(2048, 16, 32, false, true));
 
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));
-<<<<<<< HEAD
     // the backward, by finite differences: scalar gate, KDA gate, several tokens and seqs,
     // and K > 1 so the snapshot rows' gradients enter the recurrence mid-sequence
     test_cases.emplace_back(new test_concat_grad(0, false));
@@ -16529,7 +16519,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
              {16, 128, 512, 1, false, 1, 2, true}}) {
         test_cases.emplace_back(new test_gated_delta_net_back(hc, hs, nt, ns, kd, kk, vr, st));
     }
-=======
     for (bool keep : { true, false }) {
         test_cases.emplace_back(new test_gated_delta_net_replay(4, 32,  4, 1, 1, false, 4, keep));
         test_cases.emplace_back(new test_gated_delta_net_replay(4, 64,  2, 3, 3, false, 4, keep));
@@ -16545,7 +16534,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_gated_delta_net_replay(16, 128, 2048, 1, 3, false, 4, false));
     // RDNA3 needs at least 4096 tokens for the chunked kernel.
     test_cases.emplace_back(new test_gated_delta_net_replay( 4, 128, 4097, 2, 1, false, 4, false));
->>>>>>> upstream/master
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, true, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 16, 1, 1, 1, false, true));

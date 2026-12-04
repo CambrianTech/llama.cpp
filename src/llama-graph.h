@@ -349,13 +349,11 @@ public:
     ggml_tensor * s_copy_main; // I32 [n_seqs]
     ggml_tensor * s_copy_tail; // I32 [n_rs - 1]
 
-<<<<<<< HEAD
     // Continuum: I64 write destinations, Qwen3.5 serving without rollback (llama-graph-train.cpp)
     ggml_tensor * s_write = nullptr;
     ggml_tensor * s_write_main = nullptr;
     ggml_tensor * s_write_extra = nullptr;
     void set_write(const llama_memory_recurrent_context * rs);
-=======
     // rs_replay: the ubatch first replays the kept pending tokens of the last ubatch (none is a no-op)
     bool          has_rep  = false;
     int64_t       n_conv   = 0;       // conv window columns, the widest conv of the model
@@ -368,7 +366,6 @@ public:
     ggml_tensor * rep_cols_p = nullptr;
 
     void set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch);
->>>>>>> upstream/master
 
     const llama_memory_recurrent_context * mctx;
 
@@ -1609,12 +1606,9 @@ struct llm_graph_context {
                uint32_t   rs_size,
                 int32_t   rs_zero,
             const llm_graph_get_rows_fn & get_state_rows = nullptr,
-<<<<<<< HEAD
-            ggml_tensor * state_write_extra = nullptr) const; // Continuum
-=======
                    bool   in_place = false,
-                   bool   from_cache = true) const;
->>>>>>> upstream/master
+                   bool   from_cache = true,
+            ggml_tensor * state_write_extra = nullptr) const; // Continuum: the extra states written by index
 
     llm_graph_input_rs * build_rs_inp() const;
 
@@ -1667,7 +1661,7 @@ struct llm_graph_context {
 
     // Whether this layer's attention runs through FLASH_ATTN_EXT: the one decision
     // build_attn_mha makes and a training graph reads to attend to the cache in place.
-    bool uses_flash_attn(ggml_tensor * kq_b, ggml_tensor * sinks, ggml_tensor * v_mla) const;
+    bool uses_flash_attn(ggml_tensor * bias, ggml_tensor * bias_idxs, ggml_tensor * sinks, ggml_tensor * v_mla) const;
 
     // the K/V a training graph attends to (her cache, in place or as constants before the chunk); false when the
     // graph is not training, leaving serving's path to the caller; kq_mask leaves trimmed to the attended cells

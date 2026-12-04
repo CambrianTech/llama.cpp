@@ -24,8 +24,6 @@ if(DEFINED ENV{HF_WEBUI_VERSION})
     message(DEPRECATION "HF_WEBUI_VERSION env var is deprecated, use HF_UI_VERSION instead")
 elseif(DEFINED ENV{HF_UI_VERSION})
     set(HF_UI_VERSION "$ENV{HF_UI_VERSION}")
-<<<<<<< HEAD
-=======
 elseif(DEFINED LLAMA_BUILD_NUMBER)
     set(HF_UI_VERSION "b${LLAMA_BUILD_NUMBER}")
     # a shallow clone has no history, so the build number from git is wrong:
@@ -54,7 +52,6 @@ elseif(DEFINED LLAMA_BUILD_NUMBER)
             message(STATUS "UI: shallow clone, prebuilt UI version: ${HF_UI_VERSION}")
         endif()
     endif()
->>>>>>> upstream/master
 else()
     # Continuum fork (card aecdb2f2): the bundle this fork's llama-ui-embed is proven against, by version AND by the
     # sha256 recorded here, never derived from a build number (a fork checkout's number names no upstream bundle) and

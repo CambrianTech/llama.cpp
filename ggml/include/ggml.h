@@ -48,7 +48,7 @@
 
 #define GGML_MAX_DIMS           4
 #define GGML_MAX_PARAMS         2048
-#define GGML_MAX_SRC            10
+#define GGML_MAX_SRC            12 // Continuum fork: FLASH_ATTN_EXT names twelve (GGML_FA_SRC_*)
 #define GGML_MAX_N_THREADS      512
 #define GGML_MAX_OP_PARAMS      64
 
@@ -1353,7 +1353,17 @@ extern "C" {
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids);
 
-<<<<<<< HEAD
+    // indirect matrix multiplication with optional quantization scales
+    // scale_as: F32, [1], [n_as] or [n_out, n_as], selected by ids
+    // scale_b:  F32, [1] or [n_as], selected by ids
+    GGML_API struct ggml_tensor * ggml_mul_mat_id_ext(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * as,
+            struct ggml_tensor  * b,
+            struct ggml_tensor  * ids,
+            struct ggml_tensor  * scale_as,
+            struct ggml_tensor  * scale_b);
+
     // [MOE-GATHER] gather-capable variant: `expert_ptrs` is an I64 device tensor of
     // n_expert base addresses; the kernel reads expert i02's weights at ptrs[i02]
     // instead of as->data + i02*as->nb[2], so recency-scattered device-cache slots
@@ -1361,17 +1371,10 @@ extern "C" {
     // zero-copy. Backends that do not implement the gather MUST reject the op in
     // supports_op (design: docs/serving/MOE-GATHER-MULMATID.md, continuum #23).
     GGML_API struct ggml_tensor * ggml_mul_mat_id_gather(
-=======
-    // indirect matrix multiplication with optional quantization scales
-    // scale_as: F32, [1], [n_as] or [n_out, n_as], selected by ids
-    // scale_b:  F32, [1] or [n_as], selected by ids
-    GGML_API struct ggml_tensor * ggml_mul_mat_id_ext(
->>>>>>> upstream/master
             struct ggml_context * ctx,
             struct ggml_tensor  * as,
             struct ggml_tensor  * b,
             struct ggml_tensor  * ids,
-<<<<<<< HEAD
             struct ggml_tensor  * expert_ptrs);
 
     // The gradient of ggml_mul_mat_id(as, b, ids) with respect to b, through the experts held
@@ -1392,10 +1395,6 @@ extern "C" {
             struct ggml_tensor  * as,
             struct ggml_tensor  * grad,
             struct ggml_tensor  * ids);
-=======
-            struct ggml_tensor  * scale_as,
-            struct ggml_tensor  * scale_b);
->>>>>>> upstream/master
 
     // A: m columns, n rows,
     // B: p columns, n rows,
@@ -2365,18 +2364,6 @@ extern "C" {
             struct ggml_tensor * a,
             struct ggml_tensor * sinks);
 
-<<<<<<< HEAD
-    // The gradients of ggml_flash_attn_ext(q, k, v, mask, scale) (no ALiBi, softcap or sinks), given
-    // d, the gradient of its output in the output's layout [Dv, H, N]. One op, recomputing the
-    // scores per block instead of keeping them: memory is the gradients alone. The result is F32:
-    // dQ ([D, N, H]), dK (k's shape), dV (v's shape), each contiguous at
-    // ggml_flash_attn_back_offset, then each query row's log-sum-exp and D = sum_j p_ij dp_ij,
-    // which the kernels pass between their passes, and the power of two dO is scaled by in a
-    // kernel's reduced-precision tiles (ggml_flash_attn_back_scale).
-    // dK and dV cover the key rows [kv0, M) only (row j at j - kv0): keys before kv0 are constants
-    // whose gradient nobody reads (a frozen served prefix), so it is neither computed nor stored.
-    // dQ always sums over every key.
-=======
     GGML_DEPRECATED(GGML_API void ggml_flash_attn_ext_add_sinks(
             struct ggml_tensor * a,
             struct ggml_tensor * sinks),
@@ -2400,8 +2387,16 @@ extern "C" {
             struct ggml_tensor * bias_idxs),
             "use ggml_flash_attn_ext_set_bias instead");
 
-    // TODO: needs to be adapted to ggml_flash_attn_ext
->>>>>>> upstream/master
+    // The gradients of ggml_flash_attn_ext(q, k, v, mask, scale) (no ALiBi, softcap or sinks), given
+    // d, the gradient of its output in the output's layout [Dv, H, N]. One op, recomputing the
+    // scores per block instead of keeping them: memory is the gradients alone. The result is F32:
+    // dQ ([D, N, H]), dK (k's shape), dV (v's shape), each contiguous at
+    // ggml_flash_attn_back_offset, then each query row's log-sum-exp and D = sum_j p_ij dp_ij,
+    // which the kernels pass between their passes, and the power of two dO is scaled by in a
+    // kernel's reduced-precision tiles (ggml_flash_attn_back_scale).
+    // dK and dV cover the key rows [kv0, M) only (row j at j - kv0): keys before kv0 are constants
+    // whose gradient nobody reads (a frozen served prefix), so it is neither computed nor stored.
+    // dQ always sums over every key.
     GGML_API struct ggml_tensor * ggml_flash_attn_back(
            struct ggml_context * ctx,
            struct ggml_tensor  * q,
@@ -2421,12 +2416,14 @@ extern "C" {
 
     // FLASH_ATTN_EXT's sources past its own five (q, k, v, mask, sinks), each in its own slot, read by name and
     // never by number: two features once shared src[5], so the CPU and CUDA kernels read the exact walk's F32 K tap
-    // as row indices and faulted (Continuum, 2026-11-26)
-    #define GGML_FA_SRC_KV_ROWS 5 // ggml_flash_attn_ext_rows: one list of cache rows per q slice
-    #define GGML_FA_SRC_K_TAP   6 // ggml_flash_attn_ext_set_grad_sinks: the run's cached K rows
-    #define GGML_FA_SRC_K_CUR   7 //   and the chunk's own K
-    #define GGML_FA_SRC_V_TAP   8 //   the run's cached V rows
-    #define GGML_FA_SRC_V_CUR   9 //   and the chunk's own V
+    // as row indices and faulted (Continuum, 2026-11-26); upstream's bias then took 6 and 7 (sync 2026-12-04)
+    #define GGML_FA_SRC_KV_ROWS   5 // ggml_flash_attn_ext_rows: one list of cache rows per q slice
+    #define GGML_FA_SRC_BIAS      6 // ggml_flash_attn_ext_set_bias: the bias
+    #define GGML_FA_SRC_BIAS_IDXS 7 //   and its per-key, per-query indices
+    #define GGML_FA_SRC_K_TAP     8 // ggml_flash_attn_ext_set_grad_sinks: the run's cached K rows
+    #define GGML_FA_SRC_K_CUR     9 //   and the chunk's own K
+    #define GGML_FA_SRC_V_TAP    10 //   the run's cached V rows
+    #define GGML_FA_SRC_V_CUR    11 //   and the chunk's own V
 
     // Where FLASH_ATTN_EXT's K/V gradient goes when only the last rows of its K/V can carry one:
     // k_tap / v_tap (or NULL) and k_cur / v_cur, each [D, Hkv, rows], hold the values of K/V's last

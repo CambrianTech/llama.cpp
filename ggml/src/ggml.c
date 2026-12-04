@@ -1122,11 +1122,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SIGMOID_BACK",
 };
 
-<<<<<<< HEAD
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
-=======
-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
->>>>>>> upstream/master
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1245,11 +1241,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "sigmoid_back(x)",
 };
 
-<<<<<<< HEAD
-static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT != 102");
-=======
-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
->>>>>>> upstream/master
+static_assert(GGML_OP_COUNT == 103, "GGML_OP_COUNT != 103");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -6720,13 +6712,7 @@ static struct ggml_tensor * ggml_gated_delta_net_impl(
     return result;
 }
 
-<<<<<<< HEAD
-// ggml_gated_delta_net_back
-
-struct ggml_tensor * ggml_gated_delta_net_back(
-=======
 struct ggml_tensor * ggml_gated_delta_net_ext(
->>>>>>> upstream/master
         struct ggml_context * ctx,
         struct ggml_tensor  * q,
         struct ggml_tensor  * k,
@@ -6734,7 +6720,36 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
         struct ggml_tensor  * g,
         struct ggml_tensor  * beta,
         struct ggml_tensor  * state,
-<<<<<<< HEAD
+        struct ggml_tensor  * pend_k,
+        struct ggml_tensor  * pend_v,
+        struct ggml_tensor  * pend_gb,
+        struct ggml_tensor  * n_rep,
+        bool                  keep) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
+}
+
+struct ggml_tensor * ggml_gated_delta_net(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
+        int64_t               K) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
+}
+
+// ggml_gated_delta_net_back
+
+struct ggml_tensor * ggml_gated_delta_net_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
         struct ggml_tensor  * grad,
         int64_t               K) {
     GGML_ASSERT(grad->type == GGML_TYPE_F32 && ggml_is_contiguous(grad));
@@ -6754,26 +6769,6 @@ struct ggml_tensor * ggml_gated_delta_net_ext(
     result->src[6] = grad;
 
     return result;
-=======
-        struct ggml_tensor  * pend_k,
-        struct ggml_tensor  * pend_v,
-        struct ggml_tensor  * pend_gb,
-        struct ggml_tensor  * n_rep,
-        bool                  keep) {
-    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
-}
-
-struct ggml_tensor * ggml_gated_delta_net(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * q,
-        struct ggml_tensor  * k,
-        struct ggml_tensor  * v,
-        struct ggml_tensor  * g,
-        struct ggml_tensor  * beta,
-        struct ggml_tensor  * state,
-        int64_t               K) {
-    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
->>>>>>> upstream/master
 }
 
 // ggml_lightning_indexer
@@ -7469,6 +7464,9 @@ bool ggml_node_has_backward(const struct ggml_tensor * tensor) {
         case GGML_OP_SSM_CONV:
         case GGML_OP_L2_NORM:
         case GGML_OP_GATED_DELTA_NET:
+            // upstream's replay form (ggml_gated_delta_net_ext) folds pending rows into the state first;
+            // ggml_gated_delta_net_back runs only the plain recurrence
+            return tensor->src[6] == NULL;
         case GGML_OP_CROSS_ENTROPY_LOSS:
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_NONE:
@@ -8155,11 +8153,10 @@ static const char * ggml_compute_backward(
                 } //break;
             }
         } break;
-<<<<<<< HEAD
         case GGML_OP_FLASH_ATTN_EXT: {
             ggml_flash_attn_ext_backward(ctx, cgraph, tensor, grad, isrc0, isrc1, isrc2,
                     src0_needs_grads, src1_needs_grads, src2_needs_grads, grads_needed);
-=======
+        } break;
         case GGML_OP_CONCAT: {
             const int32_t dim = ggml_get_op_params_i32(tensor, 0);
             if (src0_needs_grads) {
@@ -8176,7 +8173,6 @@ static const char * ggml_compute_backward(
                     grad->nb[1], grad->nb[2], grad->nb[3], offset);
                 ggml_add_or_set(ctx, cgraph, isrc1, ggml_cont(ctx, grad_b));
             }
->>>>>>> upstream/master
         } break;
         case GGML_OP_NONE: {
             // noop
