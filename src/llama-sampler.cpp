@@ -2920,6 +2920,21 @@ static void llama_sampler_penalties_accept(struct llama_sampler * smpl, llama_to
 #endif
 }
 
+// penalize one candidate that occurred `count` times in the window
+static void llama_sampler_penalties_penalize(const llama_sampler_penalties * ctx, llama_token_data & cand, int count) {
+    assert(count > 0 && count <= ctx->penalty_last_n);
+
+    // The academic publication that described this technique actually just only divided, but that would cause tokens with negative logits to become more likely, which is obviously wrong.
+    // This is common fix for this problem, which is to multiply by the penalty instead of dividing.
+    if (cand.logit <= 0) {
+        cand.logit *= ctx->penalty_repeat;
+    } else {
+        cand.logit /= ctx->penalty_repeat;
+    }
+
+    cand.logit -= float(count) * ctx->penalty_freq + float(count > 0) * ctx->penalty_present;
+}
+
 static void llama_sampler_penalties_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
     auto * ctx = (llama_sampler_penalties *) smpl->ctx;
 
@@ -2927,26 +2942,32 @@ static void llama_sampler_penalties_apply(struct llama_sampler * smpl, llama_tok
         return;
     }
 
-    // Apply frequency and presence penalties to the cur_p
-    for (size_t i = 0; i < cur_p->size; ++i) {
-        const auto token_iter = ctx->token_count.find(cur_p->data[i].id);
-        if (token_iter == ctx->token_count.end()) {
-            continue;
+    // the usual case: the candidates are still the vocabulary in id order (penalties run before any sampler
+    // that sorts or truncates), so each penalized token sits at its own id and only those are visited,
+    // not one hash lookup per vocabulary entry
+    bool by_id = true;
+    for (const auto & kv : ctx->token_count) {
+        const llama_token token = kv.first;
+        if (token < 0 || (size_t) token >= cur_p->size || cur_p->data[token].id != token) {
+            by_id = false;
+            break;
         }
+    }
 
-        const int count = token_iter->second;
-
-        assert(count > 0 && count <= ctx->penalty_last_n);
-
-        // The academic publication that described this technique actually just only divided, but that would cause tokens with negative logits to become more likely, which is obviously wrong.
-        // This is common fix for this problem, which is to multiply by the penalty instead of dividing.
-        if (cur_p->data[i].logit <= 0) {
-            cur_p->data[i].logit *= ctx->penalty_repeat;
-        } else {
-            cur_p->data[i].logit /= ctx->penalty_repeat;
+    if (by_id) {
+        for (const auto & kv : ctx->token_count) {
+            llama_sampler_penalties_penalize(ctx, cur_p->data[kv.first], kv.second);
         }
+    } else {
+        // candidates in any other order: look each one up
+        for (size_t i = 0; i < cur_p->size; ++i) {
+            const auto token_iter = ctx->token_count.find(cur_p->data[i].id);
+            if (token_iter == ctx->token_count.end()) {
+                continue;
+            }
 
-        cur_p->data[i].logit -= float(count) * ctx->penalty_freq + float(count > 0) * ctx->penalty_present;
+            llama_sampler_penalties_penalize(ctx, cur_p->data[i], token_iter->second);
+        }
     }
 
     cur_p->sorted = false;

@@ -317,6 +317,52 @@ static void bench(llama_sampler * cnstr, const char * cnstr_name, const std::vec
 
 #define BENCH(__cnstr, __data, __n_iter) bench((__cnstr), #__cnstr, (__data), (__n_iter))
 
+// the repetition penalty with a full window: candidates in id order take the direct path, reversed ones the
+// lookup path, and both must give every token the same logit
+static void test_penalties_order(const std::vector<llama_token_data> & data, int n_iter) {
+    const int last_n = 64;
+
+    auto * smpl = llama_sampler_init_penalties((int32_t) data.size(), last_n, 1.1f, 0.1f, 0.1f);
+    for (int i = 0; i < last_n; i++) {
+        llama_sampler_accept(smpl, (llama_token) ((i / 2) * 1021 % data.size()));
+    }
+
+    std::vector<llama_token_data> reversed(data.rbegin(), data.rend());
+    std::vector<llama_token_data> cur(data.size());
+
+    float us[2] = { 0.0f, 0.0f };
+    std::vector<float> by_id[2];
+
+    for (int k = 0; k < 2; k++) {
+        const std::vector<llama_token_data> & src = k == 0 ? data : reversed;
+
+        const int64_t t_start = ggml_time_us();
+        for (int i = 0; i < n_iter; i++) {
+            std::copy(src.begin(), src.end(), cur.begin());
+            llama_token_data_array cur_p = { cur.data(), cur.size(), -1, false };
+            llama_sampler_apply(smpl, &cur_p);
+        }
+        us[k] = (ggml_time_us() - t_start) / (float) n_iter;
+
+        by_id[k].resize(cur.size());
+        for (const auto & td : cur) {
+            by_id[k][td.id] = td.logit;
+        }
+    }
+
+    llama_sampler_free(smpl);
+
+    int n_penalized = 0;
+    for (size_t i = 0; i < data.size(); i++) {
+        GGML_ASSERT(by_id[0][i] == by_id[1][i]);
+        n_penalized += by_id[0][i] != data[i].logit;
+    }
+    GGML_ASSERT(n_penalized == last_n / 2);
+
+    printf("%-43s: %8.3f us/iter\n", "penalties (64), candidates in id order", us[0]);
+    printf("%-43s: %8.3f us/iter\n", "penalties (64), candidates reversed",   us[1]);
+}
+
 static void test_perf() {
     const int n_vocab = 1 << 17;
 
@@ -333,6 +379,8 @@ static void test_perf() {
     BENCH(llama_sampler_init_min_p  (0.2f, 1),                data, 32);
     BENCH(llama_sampler_init_typical(0.5f, 1),                data, 32);
     BENCH(llama_sampler_init_xtc    (1.0f, 0.1f, 1, 1),       data, 32);
+
+    test_penalties_order(data, 32);
 }
 
 int main(void) {
