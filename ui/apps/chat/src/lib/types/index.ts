@@ -141,7 +141,8 @@ export type {
 	SettingsEntry,
 	SettingsSectionTitle,
 	SettingsSectionEntry,
-	SettingsSection
+	SettingsSection,
+	SettingsTarget
 } from './settings';
 
 // Common types
@@ -231,6 +232,7 @@ export type {
 	AgenticFlowParams,
 	AgenticFlowResult,
 	SteeringMessage,
+	PendingPermissionRequest,
 	AgenticSection,
 	ToolResultLine,
 	ContinueIntent
@@ -241,6 +243,10 @@ export type { DesktopIconStripItem, MenuAction } from './navigation';
 
 // Tools types
 export type {
+	BackgroundTask,
+	BackgroundTaskLog,
+	BackgroundTaskOutput,
+	BackgroundTasksEvent,
 	EditFileEdit,
 	EditFileMeta,
 	EditFileTitleMeta,

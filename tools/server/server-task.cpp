@@ -815,8 +815,13 @@ json server_task_result_cmpl_final::to_json_anthropic() {
         }}
     };
 
+<<<<<<< HEAD
     if (learned) {
         res["learn"] = learned->to_json();
+=======
+    if (stats.is_set()) {
+        res["timings"] = stats.to_json();
+>>>>>>> upstream/master
     }
 
     return res;
@@ -1000,8 +1005,13 @@ json server_task_result_cmpl_final::to_json_anthropic_stream() {
         }}
     });
 
+<<<<<<< HEAD
     if (learned) {
         events.back().at("data")["learn"] = learned->to_json(); // message_delta, beside the usage
+=======
+    if (stats.is_set()) {
+        events.back().at("data")["timings"] = stats.to_json();
+>>>>>>> upstream/master
     }
 
     events.push_back({

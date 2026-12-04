@@ -6,12 +6,19 @@
 extern "C" {
 #endif
 
-#define RPC_PROTO_MAJOR_VERSION    10
+#define RPC_PROTO_MAJOR_VERSION    11
 #define RPC_PROTO_MINOR_VERSION    0
+<<<<<<< HEAD
 #define RPC_PROTO_PATCH_VERSION    2
 
 #ifdef  __cplusplus
 static_assert(GGML_OP_COUNT == 102, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+=======
+#define RPC_PROTO_PATCH_VERSION    0
+
+#ifdef  __cplusplus
+static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT has changed - update RPC_PROTO_PATCH_VERSION");
+>>>>>>> upstream/master
 #endif
 
 #define GGML_RPC_MAX_SERVERS       16
