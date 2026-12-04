@@ -379,10 +379,13 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_shared(int devi
 
     static bool initialized = false;
     if (!initialized) {
-        bufts.reserve(g_devices);
-        ctxs.reserve(g_devices);
+        // one per registered device: every physical GPU and the virtual devices on the default
+        const int n_devices = (int) ggml_backend_reg_dev_count(ggml_backend_metal_reg());
 
-        for (int i = 0; i < g_devices; ++i) {
+        bufts.reserve(n_devices);
+        ctxs.reserve(n_devices);
+
+        for (int i = 0; i < n_devices; ++i) {
             ggml_backend_metal_buffer_type * raw_ctx =
                 new ggml_backend_metal_buffer_type {
                     /* .device = */ i,
@@ -457,10 +460,13 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_private(int dev
 
     static bool initialized = false;
     if (!initialized) {
-        bufts.reserve(g_devices);
-        ctxs.reserve(g_devices);
+        // one per registered device: every physical GPU and the virtual devices on the default
+        const int n_devices = (int) ggml_backend_reg_dev_count(ggml_backend_metal_reg());
 
-        for (int i = 0; i < g_devices; ++i) {
+        bufts.reserve(n_devices);
+        ctxs.reserve(n_devices);
+
+        for (int i = 0; i < n_devices; ++i) {
             ggml_backend_metal_buffer_type * raw_ctx = new ggml_backend_metal_buffer_type{
                 /* .device = */ i,
                 /* .name   = */ GGML_METAL_NAME + std::to_string(i) + "_Private"
@@ -535,10 +541,13 @@ static ggml_backend_buffer_type_t ggml_backend_metal_buffer_type_mapped(int devi
 
     static bool initialized = false;
     if (!initialized) {
-        bufts.reserve(g_devices);
-        ctxs.reserve(g_devices);
+        // one per registered device: every physical GPU and the virtual devices on the default
+        const int n_devices = (int) ggml_backend_reg_dev_count(ggml_backend_metal_reg());
 
-        for (int i = 0; i < g_devices; ++i) {
+        bufts.reserve(n_devices);
+        ctxs.reserve(n_devices);
+
+        for (int i = 0; i < n_devices; ++i) {
             ggml_backend_metal_buffer_type * raw_ctx = new ggml_backend_metal_buffer_type{
                 /* .device = */ i,
                 /* .name   = */ GGML_METAL_NAME + std::to_string(i) + "_Mapped"
@@ -768,7 +777,8 @@ static void ggml_backend_metal_device_get_memory(ggml_backend_dev_t dev, size_t 
 }
 
 static enum ggml_backend_dev_type ggml_backend_metal_device_get_type(ggml_backend_dev_t dev) {
-    return GGML_BACKEND_DEVICE_TYPE_GPU;
+    ggml_metal_device_t ctx_dev = (ggml_metal_device_t)dev->context;
+    return ggml_metal_device_get_props(ctx_dev)->is_integrated ? GGML_BACKEND_DEVICE_TYPE_IGPU : GGML_BACKEND_DEVICE_TYPE_GPU;
 
     GGML_UNUSED(dev);
 }
@@ -780,10 +790,14 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
 
     ggml_backend_metal_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
+    // a GPU with its own memory reads a buffer mapped from host memory across the bus on every use, so it
+    // takes no host pointers and the weights load into its memory
+    const bool unified = ggml_metal_device_get_props((ggml_metal_device_t) dev->context)->has_unified_memory;
+
     props->caps = {
         /* .async                = */ true,
         /* .host_buffer          = */ false,
-        /* .buffer_from_host_ptr = */ true,
+        /* .buffer_from_host_ptr = */ unified,
         /* .events               = */ true,
         /* .mmap_support         = */ true,
     };
@@ -1108,11 +1122,11 @@ static ggml_backend_reg_i ggml_backend_metal_reg_i = {
     /* .get_proc_address = */ ggml_backend_metal_get_proc_address,
 };
 
-static ggml_backend_dev_t ggml_backend_metal_device_init(ggml_backend_reg_t reg, int device) {
+static ggml_backend_dev_t ggml_backend_metal_device_init(ggml_backend_reg_t reg, int device, int phys, int n_devices) {
     return new ggml_backend_device {
         /* .iface   = */ ggml_backend_metal_device_i,
         /* .reg     = */ reg,
-        /* .context = */ ggml_metal_device_get(device, g_devices),
+        /* .context = */ ggml_metal_device_get(device, phys, n_devices),
     };
 }
 
@@ -1150,11 +1164,18 @@ ggml_backend_reg_t ggml_backend_metal_reg(void) {
 
             static ggml_backend_metal_reg_ptr reg_ctx(ggml_backend_metal_reg_init());
 
-            for (int i = 0; i < g_devices; ++i) {
-                auto * dev = ggml_backend_metal_device_init(&reg, i);
-                devs.emplace_back(dev);
+            // every physical GPU is a device, the system default first; GGML_METAL_DEVICES emulates
+            // more virtual devices on the system default
+            int index = 0;
+            const int n_phys = ggml_metal_device_count_phys();
+            for (int phys = 0; phys < n_phys && index < GGML_METAL_MAX_DEVICES; ++phys) {
+                const int n_virt = phys == 0 ? g_devices : 1;
+                for (int v = 0; v < n_virt && index < GGML_METAL_MAX_DEVICES; ++v) {
+                    auto * dev = ggml_backend_metal_device_init(&reg, index++, phys, n_virt);
+                    devs.emplace_back(dev);
 
-                reg_ctx->devices.push_back(dev);
+                    reg_ctx->devices.push_back(dev);
+                }
             }
 
             reg = {

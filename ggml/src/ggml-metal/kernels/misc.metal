@@ -7,9 +7,11 @@ kernel void kernel_argmax_f32(
         threadgroup    char * shmem [[threadgroup(0)]],
         uint  tgpig[[threadgroup_position_in_grid]],
         uint  tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint    ntg[[threads_per_threadgroup]]) {
+        uint    ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     device const float * x_row = (device const float *) ((device const char *) src0 + tgpig * args.nb01);
 
     float   lmax = -INFINITY;
@@ -23,8 +25,8 @@ kernel void kernel_argmax_f32(
     }
 
     // find the argmax value in the block
-    float max_val = simd_max(lmax);
-    int32_t arg_val = simd_max(select(-1, larg, lmax == max_val));
+    float max_val = vsimd_max(tiisg, lmax);
+    int32_t arg_val = vsimd_max(tiisg, select(-1, larg, lmax == max_val));
 
     device int32_t * dst_i32 = (device int32_t *) dst;
 
@@ -49,8 +51,8 @@ kernel void kernel_argmax_f32(
         max_val = shared_maxval[tiisg];
         arg_val = shared_argmax[tiisg];
 
-        float max_val_reduced   = simd_max(max_val);
-        int32_t arg_val_reduced = simd_max(select(-1, arg_val, max_val == max_val_reduced));
+        float max_val_reduced   = vsimd_max(tiisg, max_val);
+        int32_t arg_val_reduced = vsimd_max(tiisg, select(-1, arg_val, max_val == max_val_reduced));
 
         dst_i32[tgpig] = arg_val_reduced;
 
@@ -67,9 +69,11 @@ kernel void kernel_argmax_part_f32(
         threadgroup    char * shmem [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  ntg[[threads_per_threadgroup]]) {
+        uint3  ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int row  = tgpig.y;
     const int part = tgpig.x;
     const int ne00 = (int) args.ne00;
@@ -91,8 +95,8 @@ kernel void kernel_argmax_part_f32(
     }
 
     // find the argmax value in the block
-    float max_val = simd_max(lmax);
-    int32_t arg_val = simd_max(select(-1, larg, lmax == max_val));
+    float max_val = vsimd_max(tiisg, lmax);
+    int32_t arg_val = vsimd_max(tiisg, select(-1, larg, lmax == max_val));
 
     threadgroup   float * shared_maxval = (threadgroup   float *) shmem;
     threadgroup int32_t * shared_argmax = (threadgroup int32_t *) shmem + N_SIMDWIDTH;
@@ -115,8 +119,8 @@ kernel void kernel_argmax_part_f32(
         max_val = shared_maxval[tiisg];
         arg_val = shared_argmax[tiisg];
 
-        float max_val_reduced   = simd_max(max_val);
-        int32_t arg_val_reduced = simd_max(select(-1, arg_val, max_val == max_val_reduced));
+        float max_val_reduced   = vsimd_max(tiisg, max_val);
+        int32_t arg_val_reduced = vsimd_max(tiisg, select(-1, arg_val, max_val == max_val_reduced));
 
         max_val = max_val_reduced;
         arg_val = arg_val_reduced;
@@ -138,9 +142,11 @@ kernel void kernel_argmax_final_f32(
         threadgroup    char * shmem [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  ntg[[threads_per_threadgroup]]) {
+        uint3  ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int row = tgpig.x;
     const int npart = (int) args.npart;
 
@@ -158,8 +164,8 @@ kernel void kernel_argmax_final_f32(
     }
 
     // find the argmax value in the block
-    float max_val = simd_max(lmax);
-    int32_t arg_val = simd_max(select(-1, larg, lmax == max_val));
+    float max_val = vsimd_max(tiisg, lmax);
+    int32_t arg_val = vsimd_max(tiisg, select(-1, larg, lmax == max_val));
 
     threadgroup   float * shared_maxval = (threadgroup   float *) shmem;
     threadgroup int32_t * shared_argmax = (threadgroup int32_t *) shmem + N_SIMDWIDTH;
@@ -182,8 +188,8 @@ kernel void kernel_argmax_final_f32(
         max_val = shared_maxval[tiisg];
         arg_val = shared_argmax[tiisg];
 
-        float max_val_reduced   = simd_max(max_val);
-        int32_t arg_val_reduced = simd_max(select(-1, arg_val, max_val == max_val_reduced));
+        float max_val_reduced   = vsimd_max(tiisg, max_val);
+        int32_t arg_val_reduced = vsimd_max(tiisg, select(-1, arg_val, max_val == max_val_reduced));
 
         max_val = max_val_reduced;
         arg_val = arg_val_reduced;
@@ -386,7 +392,9 @@ kernel void kernel_timestep_embedding_f32(
         embed_data[j + half_] = sin(arg);
     }
 
-    if (args.dim % 2 != 0 && tpitg.x == 0) {
+    // an odd dim pads one zero; tested as 2*half_ < dim, since AMD's compiler takes args.dim % 2 != 0 as true for
+    // an even dim and the zero then lands on the next row's first element
+    if (2*half_ < args.dim && tpitg.x == 0) {
         embed_data[2 * half_] = 0.f;
     }
 }
@@ -462,9 +470,11 @@ kernel void kernel_count_equal(
         threadgroup int32_t * shmem_i32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const short NSG = FC_count_equal_nsg;
 
     const int i3 = tgpig.z;
@@ -486,7 +496,7 @@ kernel void kernel_count_equal(
         sum += (v0 == v1);
     }
 
-    sum = simd_sum(sum);
+    sum = vsimd_sum(tiisg, sum);
 
     if (tiisg == 0) {
         shmem_i32[sgitg] = sum;
@@ -494,13 +504,15 @@ kernel void kernel_count_equal(
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    if (sgitg == 0) {
+    // every simdgroup takes part in the second reduction (threadgroup-wide on a hardware simdgroup
+    // narrower than 32); the first one's total is the result
+    {
         float v = 0.0f;
-        if (tpitg.x < NSG) {
+        if (sgitg == 0 && tpitg.x < NSG) {
             v = shmem_i32[tpitg.x];
         }
 
-        float total = simd_sum(v);
+        float total = vsimd_sum(tiisg, v);
         if (tpitg.x == 0) {
             atomic_fetch_add_explicit(dst, (int32_t) total, memory_order_relaxed);
         }
@@ -545,9 +557,11 @@ kernel void kernel_fwht(
         device const src_t * src,
         device float * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort3  ntg[[threads_per_threadgroup]]) {
+        ushort3  ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     constexpr int NW = N_SIMDWIDTH;
     constexpr int NE = N / NW;
@@ -556,23 +570,23 @@ kernel void kernel_fwht(
 
     const int sg_per_tg = ntg.x / NW;
     const int64_t r = tgpig.x * sg_per_tg + sgitg;
-    if (r >= args.nrows) {
-        return;
-    }
+    // a simdgroup past the last row still takes part in the lane exchanges (on a hardware simdgroup
+    // narrower than 32 they are threadgroup-wide), reading zeros and writing nothing
+    const bool valid = r < args.nrows;
 
-    src += r * N;
-    dst += r * N;
+    src += valid ? r * N : 0;
+    dst += valid ? r * N : 0;
 
     const int lane = tiisg;
 
     float reg[NE];
     for (int i = 0; i < NE; i++) {
-        reg[i] = float(src[i*NW + lane])*scale;
+        reg[i] = valid ? float(src[i*NW + lane])*scale : 0.0f;
     }
     for (int i = 1; i < NW; i *= 2) {
         for (int j = 0; j < NE; j++) {
             const float val = reg[j];
-            const float val2 = simd_shuffle_xor(val, i);
+            const float val2 = vsimd_shuffle_xor(tiisg, val, i);
             reg[j] = val2 - val + 2*((lane & i) == 0)*val;
         }
     }
@@ -589,8 +603,10 @@ kernel void kernel_fwht(
         }
     }
 
-    for (int i = 0; i < NE; i++) {
-        dst[i*NW + lane] = reg[i];
+    if (valid) {
+        for (int i = 0; i < NE; i++) {
+            dst[i*NW + lane] = reg[i];
+        }
     }
 }
 
@@ -605,9 +621,11 @@ kernel void kernel_fwht_tg(
         device const src_t * src,
         device float * dst,
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort3  ntg[[threads_per_threadgroup]]) {
+        ushort3  ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
 
     constexpr int NW = N_SIMDWIDTH;
     constexpr int NE = N / NT;
@@ -634,7 +652,7 @@ kernel void kernel_fwht_tg(
     for (int i = 1; i < NW; i *= 2) {
         for (int j = 0; j < NE; j++) {
             const float val  = reg[j];
-            const float val2 = simd_shuffle_xor(val, i);
+            const float val2 = vsimd_shuffle_xor(tiisg, val, i);
             reg[j] = (tid & i) == 0 ? val2 + val : val2 - val;
         }
     }
@@ -701,54 +719,56 @@ kernel void kernel_dsv4_hc_comb_f32(
         device const char * base,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     constexpr ushort hc = 4;
     constexpr ushort comb_offset = 2*hc;
 
     const int it = tgpig.x*ntg.y + sgitg;
-    if (it >= args.n_tokens) {
-        return;
-    }
+    // a simdgroup past the last token still takes part in the lane exchanges (threadgroup-wide on a
+    // hardware simdgroup narrower than 32), with zeros, and writes nothing
+    const bool valid = it < args.n_tokens;
 
     float scale_lane = 0.0f;
-    if (tiisg == 0) {
+    if (valid && tiisg == 0) {
         scale_lane = *(device const float *) (scale + 2*args.nb_s0);
     }
-    const float scale_comb = simd_shuffle(scale_lane, 0);
+    const float scale_comb = vsimd_shuffle(tiisg, scale_lane, 0);
 
     float v = 0.0f;
-    if (tiisg < hc*hc) {
+    if (valid && tiisg < hc*hc) {
         v = *(device const float *) (mixes + (comb_offset + tiisg)*args.nb_m0 + it*args.nb_m1)*scale_comb
           + *(device const float *) (base   + (comb_offset + tiisg)*args.nb_b0);
     }
 
     // Softmax across destinations (the four contiguous lanes for each source).
-    float vmax = max(v, simd_shuffle_xor(v, 1));
-    vmax = max(vmax, simd_shuffle_xor(vmax, 2));
+    float vmax = max(v, vsimd_shuffle_xor(tiisg, v, 1));
+    vmax = max(vmax, vsimd_shuffle_xor(tiisg, vmax, 2));
     v = exp(v - vmax);
 
-    float sum = v + simd_shuffle_xor(v, 1);
-    sum += simd_shuffle_xor(sum, 2);
+    float sum = v + vsimd_shuffle_xor(tiisg, v, 1);
+    sum += vsimd_shuffle_xor(tiisg, sum, 2);
     v = v/sum + args.eps;
 
     // Normalize columns: equal destination indices are four lanes apart.
-    sum = v + simd_shuffle_xor(v, 4);
-    sum += simd_shuffle_xor(sum, 8);
+    sum = v + vsimd_shuffle_xor(tiisg, v, 4);
+    sum += vsimd_shuffle_xor(tiisg, sum, 8);
     v /= sum + args.eps;
 
     for (int i = 1; i < args.n_iter; ++i) {
-        sum = v + simd_shuffle_xor(v, 1);
-        sum += simd_shuffle_xor(sum, 2);
+        sum = v + vsimd_shuffle_xor(tiisg, v, 1);
+        sum += vsimd_shuffle_xor(tiisg, sum, 2);
         v /= sum + args.eps;
 
-        sum = v + simd_shuffle_xor(v, 4);
-        sum += simd_shuffle_xor(sum, 8);
+        sum = v + vsimd_shuffle_xor(tiisg, v, 4);
+        sum += vsimd_shuffle_xor(tiisg, sum, 8);
         v /= sum + args.eps;
     }
 
-    if (tiisg < hc*hc) {
+    if (valid && tiisg < hc*hc) {
         const ushort idst = tiisg & 3;
         const ushort isrc = tiisg >> 2;
         *(device float *) (dst + idst*args.nb_d0 + isrc*args.nb_d1 + it*args.nb_d2) = v;
@@ -761,9 +781,11 @@ kernel void kernel_dsv4_hc_pre_f32(
         device const char * weights,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int it = tgpig.y;
     const int i0 = ((int) tgpig.x*ntg.y + sgitg)*32 + tiisg;
 
@@ -788,9 +810,11 @@ kernel void kernel_dsv4_hc_pre_gated_f32(
         device const char * gate,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int it = tgpig.y;
     const int i0 = ((int) tgpig.x*ntg.y + sgitg)*32 + tiisg;
 
@@ -817,9 +841,11 @@ kernel void kernel_dsv4_hc_post_nocomb_f32(
         device const char * post,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     constexpr ushort hc = 4;
 
     const int it = tgpig.y;
@@ -832,7 +858,7 @@ kernel void kernel_dsv4_hc_post_nocomb_f32(
 
     float post_reg[hc];
     FOR_UNROLL (ushort idst = 0; idst < hc; ++idst) {
-        post_reg[idst] = simd_shuffle(post_lane, idst);
+        post_reg[idst] = vsimd_shuffle(tiisg, post_lane, idst);
     }
 
     if (i0 >= args.n_embd) {
@@ -855,9 +881,11 @@ kernel void kernel_dsv4_hc_post_f32(
         device const char * comb,
         device       char * dst,
         uint3   tgpig[[threadgroup_position_in_grid]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+        ushort3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     constexpr ushort hc = 4;
 
     const int it = tgpig.y;
@@ -876,11 +904,11 @@ kernel void kernel_dsv4_hc_post_f32(
     float post_reg[hc];
     float comb_reg[hc][hc];
     FOR_UNROLL (ushort idst = 0; idst < hc; ++idst) {
-        post_reg[idst] = simd_shuffle(coeff_lane, idst);
+        post_reg[idst] = vsimd_shuffle(tiisg, coeff_lane, idst);
     }
     FOR_UNROLL (ushort isrc = 0; isrc < hc; ++isrc) {
         FOR_UNROLL (ushort idst = 0; idst < hc; ++idst) {
-            comb_reg[isrc][idst] = simd_shuffle(coeff_lane, hc + idst + hc*isrc);
+            comb_reg[isrc][idst] = vsimd_shuffle(tiisg, coeff_lane, hc + idst + hc*isrc);
         }
     }
 

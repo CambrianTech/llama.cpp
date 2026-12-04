@@ -20,7 +20,219 @@ using namespace metal;
 
 #define FOR_UNROLL(x) _Pragma("clang loop unroll(full)") for (x)
 
-#define N_SIMDWIDTH 32 // assuming SIMD group size is 32
+#define N_SIMDWIDTH 32 // the lanes of a (virtual) simdgroup every kernel is written for: see ggml_vlane
+
+// VIRTUAL SIMDGROUP. The kernels are written for 32-lane simdgroups, but the compiler picks the hardware
+// width per pipeline: 32 on Apple GPUs, 8, 16 or 32 on Intel GPUs (per kernel, by register pressure),
+// 64 on AMD GCN. A ggml_vlane is a thread's lane in a 32-lane VIRTUAL simdgroup laid over the hardware
+// one: the 32 consecutive threads of the threadgroup (Metal forms hardware simdgroups from consecutive
+// thread_index_in_threadgroup values). It converts to the lane number, so lane arithmetic is unchanged,
+// and the vsimd_* functions below are the simd_* functions over the virtual simdgroup:
+//   - hardware width 32: the native function, nothing else;
+//   - wider (64): the native function restricted to the thread's 32-lane half;
+//   - narrower (8, 16): each hardware simdgroup reduces its lanes and the partials meet in threadgroup
+//     memory (GGML_METAL_VSIMD_TG, sized by the encoder for pipelines narrower than 32). These calls
+//     contain threadgroup barriers, so on such a pipeline every thread of the threadgroup must make
+//     the same vsimd_* calls (keep them out of branches that only some simdgroups take).
+struct ggml_vlane {
+    ushort lane;    // 0..31
+    ushort group;   // the virtual simdgroup's index in the threadgroup
+    ushort tid;     // thread_index_in_threadgroup
+    ushort hw_w;    // the pipeline's hardware simdgroup width
+    threadgroup float * scratch;
+
+    operator ushort() const { return lane; }
+};
+
+// the kernel arguments a virtual simdgroup is built from; a kernel declares these in place of
+// [[thread_index_in_simdgroup]] / [[simdgroup_index_in_threadgroup]] and builds its lane with GGML_VLANE
+#define GGML_VSIMD_ARGS GGML_VSIMD_ARGS_T(ushort)
+#define GGML_VSIMD_ARGS_T(T) \
+    T ggml_vs_tid [[thread_index_in_threadgroup]], \
+    T ggml_vs_w   [[threads_per_simdgroup]], \
+    threadgroup float * ggml_vs_scratch [[threadgroup(GGML_METAL_VSIMD_TG)]]
+
+// a kernel that already takes its [[thread_index_in_threadgroup]] (as `tid`) uses these instead, with
+// GGML_VSIMD_ARGS_TID(type) matching the type of its other thread-position arguments
+#define GGML_VSIMD_ARGS_TID(T) \
+    T ggml_vs_w [[threads_per_simdgroup]], \
+    threadgroup float * ggml_vs_scratch [[threadgroup(GGML_METAL_VSIMD_TG)]]
+
+#define GGML_VLANE_OF(tid) (ggml_vlane { (ushort)((tid) % N_SIMDWIDTH), (ushort)((tid) / N_SIMDWIDTH), (ushort)(tid), (ushort) ggml_vs_w, ggml_vs_scratch })
+#define GGML_VLANE GGML_VLANE_OF(ggml_vs_tid)
+
+// the hardware lane at the start of this thread's 32-lane half of a wider hardware simdgroup
+static inline ushort vsimd_hw_base(ggml_vlane v) {
+    return (v.tid % v.hw_w) & ~(ushort)(N_SIMDWIDTH - 1);
+}
+
+// The scratch holds one 32-bit slot per thread; a scalar of up to 32 bits travels through it at its own
+// type (a 16-bit scalar uses the low half of its slot). Vectors go component by component.
+
+// the value virtual lane `src` (0..31) of this thread's virtual simdgroup holds, through threadgroup
+// memory (a pipeline narrower than 32 lanes)
+template<typename T>
+static inline T vsimd_exchange(ggml_vlane v, T x, ushort src) {
+    threadgroup T * slots = (threadgroup T *) v.scratch;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    slots[v.tid*(4/sizeof(T))] = x;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return slots[(v.group*N_SIMDWIDTH + src)*(4/sizeof(T))];
+}
+
+// a reduction over the virtual simdgroup with `op`: native at width 32, within the thread's 32-lane half
+// on wider hardware, and across the hardware simdgroups through threadgroup memory on narrower hardware
+// `identity` is the value an absent hardware simdgroup contributes: a threadgroup smaller than 32 threads
+// leaves part of its virtual simdgroup's hardware simdgroups absent
+template<typename T, typename Op, typename Native>
+static inline T vsimd_reduce(ggml_vlane v, T x, T identity, Op op, Native native) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return native(x);
+    }
+    if (v.hw_w > N_SIMDWIDTH) {
+        // one native reduction per 32-lane segment of the wider hardware simdgroup, the other segments
+        // contributing the identity: inactive lanes (a threadgroup narrower than the hardware simdgroup)
+        // never contribute, which a shuffle tree over the segment could not guarantee
+        const ushort seg = (v.tid % v.hw_w) / N_SIMDWIDTH;
+        T mine = identity;
+        for (ushort k = 0; k < v.hw_w / N_SIMDWIDTH; ++k) {
+            const T r = native(seg == k ? x : identity);
+            if (seg == k) {
+                mine = r;
+            }
+        }
+        return mine;
+    }
+    const T part = native(x);
+    threadgroup T * slots = (threadgroup T *) v.scratch;
+    const ushort stride = 4/sizeof(T);
+    const ushort n = N_SIMDWIDTH / v.hw_w;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (v.lane == 0) { // the virtual simdgroup's first thread exists whenever any of its threads does
+        for (ushort k = 0; k < n; ++k) {
+            slots[(v.group*n + k)*stride] = identity;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (v.tid % v.hw_w == 0) {
+        slots[(v.tid / v.hw_w)*stride] = part;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    T total = slots[(v.group*n)*stride];
+    for (ushort k = 1; k < n; ++k) {
+        total = op(total, slots[(v.group*n + k)*stride]);
+    }
+    return total;
+}
+
+template<typename T> static inline T vsimd_sum(ggml_vlane v, T x) {
+    return vsimd_reduce(v, x, T(0), [](T a, T b) { return a + b; }, [](T a) { return simd_sum(a); });
+}
+template<typename T> static inline T vsimd_max(ggml_vlane v, T x) {
+    return vsimd_reduce(v, x, numeric_limits<T>::lowest(), [](T a, T b) { return max(a, b); }, [](T a) { return simd_max(a); });
+}
+template<typename T> static inline T vsimd_min(ggml_vlane v, T x) {
+    return vsimd_reduce(v, x, numeric_limits<T>::max(), [](T a, T b) { return min(a, b); }, [](T a) { return simd_min(a); });
+}
+
+// the value of virtual lane `src` (0..31)
+template<typename T> static inline T vsimd_shuffle(ggml_vlane v, T x, ushort src) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return simd_shuffle(x, src);
+    }
+    if (v.hw_w > N_SIMDWIDTH) {
+        return simd_shuffle(x, (ushort)(vsimd_hw_base(v) + src));
+    }
+    return vsimd_exchange(v, x, src);
+}
+
+// virtual lane lane+delta, or this lane's own value past the virtual simdgroup's end
+template<typename T> static inline T vsimd_shuffle_down(ggml_vlane v, T x, ushort delta) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return simd_shuffle_down(x, delta);
+    }
+    return vsimd_shuffle(v, x, v.lane + delta < N_SIMDWIDTH ? (ushort)(v.lane + delta) : v.lane);
+}
+
+// virtual lane lane-delta, or this lane's own value before the virtual simdgroup's start
+template<typename T> static inline T vsimd_shuffle_up(ggml_vlane v, T x, ushort delta) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return simd_shuffle_up(x, delta);
+    }
+    return vsimd_shuffle(v, x, v.lane >= delta ? (ushort)(v.lane - delta) : v.lane);
+}
+
+// virtual lane lane^mask (mask below 32)
+template<typename T> static inline T vsimd_shuffle_xor(ggml_vlane v, T x, ushort mask) {
+    if (v.hw_w >= N_SIMDWIDTH) {
+        return simd_shuffle_xor(x, mask); // a mask below 32 stays in the thread's 32-lane half
+    }
+    return vsimd_exchange(v, x, (ushort)(v.lane ^ mask));
+}
+
+// the sum over the lanes before (exclusive) or up to (inclusive) this one in the virtual simdgroup
+template<typename T> static inline T vsimd_prefix_inclusive_sum(ggml_vlane v, T x) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return simd_prefix_inclusive_sum(x);
+    }
+    for (ushort d = 1; d < N_SIMDWIDTH; d <<= 1) {
+        const T y = vsimd_shuffle_up(v, x, d);
+        if (v.lane >= d) {
+            x += y;
+        }
+    }
+    return x;
+}
+template<typename T> static inline T vsimd_prefix_exclusive_sum(ggml_vlane v, T x) {
+    return vsimd_prefix_inclusive_sum(v, x) - x;
+}
+
+// the virtual lanes for which `b` holds, as a 32-bit mask (bit i = virtual lane i)
+static inline uint vsimd_ballot(ggml_vlane v, bool b) {
+    if (v.hw_w == N_SIMDWIDTH) {
+        return (uint) (simd_vote::vote_t) simd_ballot(b);
+    }
+    if (v.hw_w > N_SIMDWIDTH) {
+        return (uint) ((simd_vote::vote_t) simd_ballot(b) >> vsimd_hw_base(v));
+    }
+    threadgroup uint * slots = (threadgroup uint *) v.scratch;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    slots[v.tid] = b ? 1u : 0u;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint mask = 0;
+    for (ushort i = 0; i < N_SIMDWIDTH; ++i) {
+        mask |= slots[v.group*N_SIMDWIDTH + i] << i;
+    }
+    return mask;
+}
+
+// vectors: component by component
+#define GGML_VSIMD_VECTOR(F) \
+    template<typename T, int N> static inline vec<T, N> F(ggml_vlane v, vec<T, N> x) { \
+        vec<T, N> r; for (int i = 0; i < N; ++i) { r[i] = F(v, x[i]); } return r; }
+GGML_VSIMD_VECTOR(vsimd_sum)
+GGML_VSIMD_VECTOR(vsimd_max)
+GGML_VSIMD_VECTOR(vsimd_min)
+#undef GGML_VSIMD_VECTOR
+
+#define GGML_VSIMD_VECTOR_LANE(F) \
+    template<typename T, int N> static inline vec<T, N> F(ggml_vlane v, vec<T, N> x, ushort k) { \
+        vec<T, N> r; for (int i = 0; i < N; ++i) { r[i] = F(v, x[i], k); } return r; }
+GGML_VSIMD_VECTOR_LANE(vsimd_shuffle)
+GGML_VSIMD_VECTOR_LANE(vsimd_shuffle_down)
+GGML_VSIMD_VECTOR_LANE(vsimd_shuffle_up)
+GGML_VSIMD_VECTOR_LANE(vsimd_shuffle_xor)
+#undef GGML_VSIMD_VECTOR_LANE
+
+// a barrier over the virtual simdgroup: a simdgroup barrier when one hardware simdgroup holds it, a
+// threadgroup barrier when it spans several
+static inline void vsimd_barrier(ggml_vlane v, mem_flags flags = mem_flags::mem_threadgroup) {
+    if (v.hw_w >= N_SIMDWIDTH) {
+        simdgroup_barrier(flags);
+    } else {
+        threadgroup_barrier(flags);
+    }
+}
 
 // ref: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
 //

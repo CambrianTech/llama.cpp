@@ -10,9 +10,11 @@ kernel void kernel_soft_max(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t i03 = tgpig.z;
     const int32_t i02 = tgpig.y;
     const int32_t i01 = tgpig.x;
@@ -46,7 +48,7 @@ kernel void kernel_soft_max(
     }
 
     // find the max value in the block
-    float max_val = simd_max(lmax);
+    float max_val = vsimd_max(tiisg, lmax);
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = -INFINITY;
@@ -61,7 +63,7 @@ kernel void kernel_soft_max(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         max_val = buf[tiisg];
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
     }
 
     // parallel sum
@@ -76,7 +78,7 @@ kernel void kernel_soft_max(
     // ref: https://github.com/ggml-org/ggml/pull/621#discussion_r1425156335
     threadgroup_barrier(mem_flags::mem_none);
 
-    float sum = simd_sum(lsum);
+    float sum = vsimd_sum(tiisg, lsum);
 
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
@@ -92,7 +94,7 @@ kernel void kernel_soft_max(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         sum = buf[tiisg];
-        sum = simd_sum(sum);
+        sum = vsimd_sum(tiisg, sum);
     }
 
     if (psrc2) {
@@ -116,9 +118,11 @@ kernel void kernel_soft_max_4(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t i03 = tgpig.z;
     const int32_t i02 = tgpig.y;
     const int32_t i01 = tgpig.x;
@@ -152,7 +156,7 @@ kernel void kernel_soft_max_4(
 
     const float lmax = MAX(MAX(lmax4[0], lmax4[1]), MAX(lmax4[2], lmax4[3]));
 
-    float max_val = simd_max(lmax);
+    float max_val = vsimd_max(tiisg, lmax);
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
             buf[tiisg] = -INFINITY;
@@ -167,7 +171,7 @@ kernel void kernel_soft_max_4(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         max_val = buf[tiisg];
-        max_val = simd_max(max_val);
+        max_val = vsimd_max(tiisg, max_val);
     }
 
     // parallel sum
@@ -184,7 +188,7 @@ kernel void kernel_soft_max_4(
     // ref: https://github.com/ggml-org/ggml/pull/621#discussion_r1425156335
     threadgroup_barrier(mem_flags::mem_none);
 
-    float sum = simd_sum(lsum);
+    float sum = vsimd_sum(tiisg, lsum);
 
     if (tptg.x > N_SIMDWIDTH) {
         if (sgitg == 0) {
@@ -200,7 +204,7 @@ kernel void kernel_soft_max_4(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         sum = buf[tiisg];
-        sum = simd_sum(sum);
+        sum = vsimd_sum(tiisg, sum);
     }
 
     if (psrc2) {
@@ -230,8 +234,8 @@ template [[host_name("kernel_soft_max_f32_4")]] kernel kernel_soft_max_4_t kerne
 // (ggml-cpu ops.cpp cross_entropy_loss{,_back}_f32) so the Metal backward of a training
 // graph matches the CPU oracle (Continuum card 55f314b8, S3b).
 template <typename F>
-static inline float ce_reduce_max(float v, threadgroup float * buf, uint sgitg, uint tiisg, uint3 tptg) {
-    float r = simd_max(v);
+static inline float ce_reduce_max(float v, threadgroup float * buf, uint sgitg, ggml_vlane tiisg, uint3 tptg) {
+    float r = vsimd_max(tiisg, v);
     if (tptg.x > N_SIMDWIDTH) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (sgitg == 0) {
@@ -242,13 +246,13 @@ static inline float ce_reduce_max(float v, threadgroup float * buf, uint sgitg, 
             buf[sgitg] = r;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        r = simd_max(buf[tiisg]);
+        r = vsimd_max(tiisg, buf[tiisg]);
     }
     return r;
 }
 
-static inline float ce_reduce_sum(float v, threadgroup float * buf, uint sgitg, uint tiisg, uint3 tptg) {
-    float r = simd_sum(v);
+static inline float ce_reduce_sum(float v, threadgroup float * buf, uint sgitg, ggml_vlane tiisg, uint3 tptg) {
+    float r = vsimd_sum(tiisg, v);
     if (tptg.x > N_SIMDWIDTH) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (sgitg == 0) {
@@ -259,7 +263,7 @@ static inline float ce_reduce_sum(float v, threadgroup float * buf, uint sgitg, 
             buf[sgitg] = r;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        r = simd_sum(buf[tiisg]);
+        r = vsimd_sum(tiisg, buf[tiisg]);
     }
     return r;
 }
@@ -272,9 +276,11 @@ kernel void kernel_cross_entropy_loss_f32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t row = tgpig.x;
 
     device const float * s0 = (device const float *) (src0 + row*args.nb01);
@@ -312,9 +318,11 @@ kernel void kernel_cross_entropy_loss_back_f32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t row = tgpig.x;
 
     const float d_by_nr = ((device const float *) src0)[0]/(float) args.nr;
@@ -361,9 +369,11 @@ kernel void kernel_cross_entropy_loss_i32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t row = tgpig.x;
     const int32_t t   = ((device const int32_t *) src1)[row];
 
@@ -397,9 +407,11 @@ kernel void kernel_cross_entropy_loss_back_i32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int32_t row = tgpig.x;
     const int32_t t   = ((device const int32_t *) src2)[row];
 
@@ -443,9 +455,11 @@ kernel void kernel_rms_norm_back_f32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     device const float * dz = (device const float *) (src0 + tgpig.x*args.nb01 + tgpig.y*args.nb02 + tgpig.z*args.nb03);
     device const float * x  = (device const float *) (src1 + tgpig.x*args.nb11 + tgpig.y*args.nb12 + tgpig.z*args.nb13);
     device       float * dx = (device       float *) (dst  + tgpig.x*args.nb1  + tgpig.y*args.nb2  + tgpig.z*args.nb3);
@@ -478,9 +492,11 @@ kernel void kernel_soft_max_back_f32(
         threadgroup  float * buf [[threadgroup(0)]],
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint  sgitg[[simdgroup_index_in_threadgroup]],
-        uint  tiisg[[thread_index_in_simdgroup]],
-        uint3  tptg[[threads_per_threadgroup]]) {
+        uint3  tptg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     device const float * dy = (device const float *) (src0 + tgpig.x*args.nb01 + tgpig.y*args.nb02 + tgpig.z*args.nb03);
     device const float * y  = (device const float *) (src1 + tgpig.x*args.nb11 + tgpig.y*args.nb12 + tgpig.z*args.nb13);
     device       float * dx = (device       float *) (dst  + tgpig.x*args.nb1  + tgpig.y*args.nb2  + tgpig.z*args.nb3);

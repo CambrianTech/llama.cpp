@@ -19,10 +19,10 @@ struct ggml_metal_device_deleter {
 
 typedef std::unique_ptr<ggml_metal_device, ggml_metal_device_deleter> ggml_metal_device_ptr;
 
-ggml_metal_device_t ggml_metal_device_get(int device, int n_devices) {
+ggml_metal_device_t ggml_metal_device_get(int device, int phys, int n_devices) {
     static std::vector<ggml_metal_device_ptr> devs;
 
-    devs.emplace_back(ggml_metal_device_init(device, n_devices));
+    devs.emplace_back(ggml_metal_device_init(device, phys, n_devices));
 
     return devs.back().get();
 }
@@ -452,6 +452,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sum_rows(ggml_me
     res.c4  = is_c4;
 
     return res;
+}
+
+int ggml_metal_op_cumsum_nth(ggml_metal_library_t lib, const ggml_tensor * op) {
+    const int64_t ne00 = op->src[0]->ne[0];
+    const int max_threads = ggml_metal_pipeline_max_theads_per_threadgroup(ggml_metal_library_get_pipeline_cumsum_blk(lib, op));
+
+    int nth = 1;
+    while (nth < ne00 && 2*nth <= max_threads) {
+        nth *= 2;
+    }
+    return nth;
+}
+
+bool ggml_metal_op_cumsum_fits(ggml_metal_library_t lib, const ggml_tensor * op) {
+    const int64_t nth = ggml_metal_op_cumsum_nth(lib, op);
+    return op->src[0]->ne[0] <= nth*nth;
 }
 
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cumsum_blk(ggml_metal_library_t lib, const ggml_tensor * op) {
@@ -1028,17 +1044,26 @@ static ggml_metal_mma_tiling ggml_metal_op_mul_mat_mma_tiling(const ggml_tensor 
     return res;
 }
 
+// The pipeline `compile(nsg)` returns for the largest simdgroup count up to `nsg` that the pipeline can run:
+// the threads a pipeline allows depend on how it compiled (a pipeline the compiler made narrower than 32
+// lanes, as on Intel GPUs, allows fewer than 1024), so the count is fitted after compiling.
+template<typename Compile>
+static ggml_metal_pipeline_with_params ggml_metal_pipeline_fit_nsg(int nsg, Compile compile) {
+    ggml_metal_pipeline_with_params res = compile(nsg);
+    while (nsg > 1 && ggml_metal_pipeline_max_theads_per_threadgroup(res) < nsg*32) {
+        nsg /= 2;
+        res = compile(nsg);
+    }
+    return res;
+}
+
 // the pipeline for the tiling, with fewer simdgroups when the device cannot run that many threads
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto(ggml_metal_library_t lib, const ggml_tensor * op, bool add) {
-    ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
+    const ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
 
-    auto pipeline = ggml_metal_library_get_pipeline_mul_mv_mma(lib, op, tiling.nsg, tiling.nt, tiling.rt, add);
-    while (tiling.nsg > 1 && ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) < tiling.nsg*32) {
-        tiling.nsg /= 2;
-        pipeline = ggml_metal_library_get_pipeline_mul_mv_mma(lib, op, tiling.nsg, tiling.nt, tiling.rt, add);
-    }
-
-    return pipeline;
+    return ggml_metal_pipeline_fit_nsg(tiling.nsg, [&](int nsg) {
+        return ggml_metal_library_get_pipeline_mul_mv_mma(lib, op, nsg, tiling.nt, tiling.rt, add);
+    });
 }
 
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_metal_library_t lib, const ggml_tensor * op, int nsg, int nt, int rt, bool add) {
@@ -3030,27 +3055,31 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_count_equal(ggml
     char base[256];
     char name[256];
 
-    int nsg = 1;
-    while (32*nsg < ne00 && nsg < 32) {
-        nsg *= 2;
+    int nsg_want = 1;
+    while (32*nsg_want < ne00 && nsg_want < 32) {
+        nsg_want *= 2;
     }
 
     snprintf(base, 256, "kernel_count_equal_%s", ggml_type_name(op->src[0]->type));
-    snprintf(name, 256, "%s_nsg=%d", base, nsg);
 
-    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-    if (!res.pipeline) {
-        ggml_metal_cv_t cv = ggml_metal_cv_init();
+    ggml_metal_pipeline_with_params res = ggml_metal_pipeline_fit_nsg(nsg_want, [&](int nsg) {
+        snprintf(name, 256, "%s_nsg=%d", base, nsg);
 
-        ggml_metal_cv_set_int16(cv, nsg, FC_COUNT_EQUAL + 0);
+        ggml_metal_pipeline_with_params cur = ggml_metal_library_get_pipeline(lib, name);
+        if (!cur.pipeline) {
+            ggml_metal_cv_t cv = ggml_metal_cv_init();
 
-        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+            ggml_metal_cv_set_int16(cv, nsg, FC_COUNT_EQUAL + 0);
 
-        ggml_metal_cv_free(cv);
-    }
+            cur = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+
+            ggml_metal_cv_free(cv);
+        }
+        cur.nsg = nsg;
+        return cur;
+    });
 
     res.smem = 32 * sizeof(int32_t);
-    res.nsg  = nsg;
 
     return res;
 }

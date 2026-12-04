@@ -18,7 +18,10 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst_fuse,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 #define K   FC_gated_delta_net_K
@@ -94,7 +97,7 @@ kernel void kernel_gated_delta_net_impl(
             }
         }
 
-        s_k = simd_sum(s_k);
+        s_k = vsimd_sum(tiisg, s_k);
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
@@ -107,7 +110,7 @@ kernel void kernel_gated_delta_net_impl(
             y += ls[j]*q_ptr[is];
         }
 
-        y = simd_sum(y);
+        y = vsimd_sum(tiisg, y);
 
         if (tx == 0) {
             dst_attn[t*args.ne21*S_v] = y*scale;
@@ -168,7 +171,10 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst_fuse,
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
-        uint3   ntg[[threads_per_threadgroup]])  {
+        uint3   ntg[[threads_per_threadgroup]],
+        GGML_VSIMD_ARGS_T(uint))  {
+    // the threadgroup is 32 lanes wide in x: a thread's virtual lane is its tx
+    const ggml_vlane tiisg = GGML_VLANE;
 #define S_v FC_gated_delta_net_ne20
 #define G   FC_gated_delta_net_ne30
 
@@ -216,13 +222,13 @@ kernel void kernel_gated_delta_net_impl(
             *ls *= exp(gt_ptr[tx]);
         }
 
-        const float s_k = simd_sum(dot(*ls, kt_ptr[tx]));
+        const float s_k = vsimd_sum(tiisg, dot(*ls, kt_ptr[tx]));
 
         const float d = (v_ptr[i20] - s_k)*b_ptr[0];
 
         *ls += kt_ptr[tx]*d;
 
-        const float y = simd_sum(dot(*ls, qt_ptr[tx]));
+        const float y = vsimd_sum(tiisg, dot(*ls, qt_ptr[tx]));
 
         if (tx == 0) {
             *dst_attn = y*scale;
@@ -304,8 +310,10 @@ kernel void kernel_gated_delta_net_back_impl(
         device       float * seg,
         uint3 tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     constexpr int SS  = S_v*S_v;
     constexpr int NSG = S_v/32 > 0 ? S_v/32 : 1;
 
@@ -346,7 +354,7 @@ kernel void kernel_gated_delta_net_back_impl(
 
     // a sum over the threadgroup, valid in every thread
     auto tg_sum = [&](float x) {
-        float r = simd_sum(x);
+        float r = vsimd_sum(tiisg, x);
         if (NSG > 1) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (tiisg == 0) {

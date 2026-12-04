@@ -1139,12 +1139,9 @@ int ggml_metal_op_cumsum(ggml_metal_op_t ctx, int idx) {
 
     auto pipeline_blk = ggml_metal_library_get_pipeline_cumsum_blk(lib, op);
 
-    int nth = 1;
-    while (nth < ne00 && 2*nth <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline_blk)) {
-        nth *= 2;
-    }
+    const int nth = ggml_metal_op_cumsum_nth(lib, op);
 
-    GGML_ASSERT(ne00 <= nth*nth);
+    GGML_ASSERT(ne00 <= nth*nth); // supports_op refuses a row the two-level scan cannot hold
 
     const int64_t net0 = (ne00 + nth - 1) / nth;
     const int64_t net1 = ne01;

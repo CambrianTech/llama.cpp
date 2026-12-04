@@ -24,7 +24,7 @@ inline short mul_mv_mma_lane_fm(ushort l) { return ((l/4) & 4) + ((l/2) % 4); }
 inline short mul_mv_mma_lane_fn(ushort l) { return ((l/4) & 2)*2 + (l % 2)*2; }
 
 template<short NT, short RT>
-inline mul_mv_mma_tile mul_mv_mma_tile_init(constant ggml_metal_kargs_mul_mv_ext & args, uint3 tgpig, ushort tiisg) {
+inline mul_mv_mma_tile mul_mv_mma_tile_init(constant ggml_metal_kargs_mul_mv_ext & args, uint3 tgpig, ggml_vlane tiisg) {
     mul_mv_mma_tile tile;
     tile.fm  = mul_mv_mma_lane_fm(tiisg);
     tile.fn  = mul_mv_mma_lane_fn(tiisg);
@@ -71,7 +71,7 @@ inline void mul_mv_mma_store(
         device const char * src2,
         device char * dst,
         threadgroup char * shmem,
-        thread const mul_mv_mma_tile & tile, ushort tiisg, ushort sgitg) {
+        thread const mul_mv_mma_tile & tile, ggml_vlane tiisg, ushort sgitg) {
     const short NSG = FC_mul_mv_mma_nsg;
 
     threadgroup float * red = (threadgroup float *) shmem;
@@ -206,8 +206,10 @@ kernel void kernel_mul_mv_mma_blk(
         device const char * src2,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const short NSG = FC_mul_mv_mma_nsg;
 
     const mul_mv_mma_tile tile = mul_mv_mma_tile_init<NT, RT>(args, tgpig, tiisg);
@@ -383,8 +385,10 @@ kernel void kernel_mul_mv_mma_q5_K_f32(
         device const char * src2,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const short NSG = FC_mul_mv_mma_nsg;
 
     constexpr float hi_scale = 1.0f/16;
@@ -442,9 +446,9 @@ kernel void kernel_mul_mv_mma_q5_K_f32(
             FOR_UNROLL (short e = 0; e < 2; ++e) {
                 FOR_UNROLL (short h = 0; h < 2; ++h) {
                     float u = xs[rt][e][h][0].x + xs[rt][e][h][0].y + xs[rt][e][h][1].x + xs[rt][e][h][1].y;
-                    u += simd_shuffle_xor(u, 2);
-                    u += simd_shuffle_xor(u, 4);
-                    u += simd_shuffle_xor(u, 16);
+                    u += vsimd_shuffle_xor(tiisg, u, 2);
+                    u += vsimd_shuffle_xor(tiisg, u, 4);
+                    u += vsimd_shuffle_xor(tiisg, u, 16);
                     c[rt][e][h] = u;
                 }
             }
@@ -512,8 +516,10 @@ kernel void kernel_mul_mv_mma_gen(
         device const char * src2,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_T(uint)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const short NSG = FC_mul_mv_mma_nsg;
 
     const mul_mv_mma_tile tile = mul_mv_mma_tile_init<NT, RT>(args, tgpig, tiisg);

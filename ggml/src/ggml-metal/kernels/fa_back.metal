@@ -38,7 +38,10 @@ kernel void kernel_flash_attn_back_q(
         device const char * d,
         device       char * dst,
         uint  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_T(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int i  = tgpig % args.N;
     const int h  = tgpig / args.N;
     const int hk = h / (args.H / args.Hkv);
@@ -68,7 +71,7 @@ kernel void kernel_flash_attn_back_q(
         for (int c = 0; c < nq; ++c) {
             s += qr[c]*fa_back_elem<T>(kr, tiisg + 32*c);
         }
-        s = simd_sum(s)*args.scale + mj;
+        s = vsimd_sum(tiisg, s)*args.scale + mj;
         const float mn = max(m, s);
         l = l*exp(m - mn) + exp(s - mn);
         m = mn;
@@ -93,8 +96,8 @@ kernel void kernel_flash_attn_back_q(
             for (int c = 0; c < nv; ++c) {
                 dp += dr[c]*fa_back_elem<T>(vr, tiisg + 32*c);
             }
-            const float p = exp(simd_sum(s)*args.scale + mj - lse);
-            dp = simd_sum(dp);
+            const float p = exp(vsimd_sum(tiisg, s)*args.scale + mj - lse);
+            dp = vsimd_sum(tiisg, dp);
             dd += p*dp;
             for (int c = 0; c < nq; ++c) {
                 const float kc = fa_back_elem<T>(kr, tiisg + 32*c);
@@ -125,7 +128,10 @@ kernel void kernel_flash_attn_back_kv(
         device const char * d,
         device       char * dst,
         uint  tgpig[[threadgroup_position_in_grid]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_T(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE;
+    const ushort sgitg = tiisg.group;
+
     const int L  = args.M - args.kv0;
     const int j  = args.kv0 + tgpig % L;
     const int hk = tgpig / L;
@@ -162,8 +168,8 @@ kernel void kernel_flash_attn_back_kv(
             for (int c = 0; c < nv; ++c) {
                 t += ((device const float *) dp)[tiisg + 32*c]*vr[c];
             }
-            const float p  = exp(simd_sum(s)*args.scale + mj - lse);
-            const float ds = p*(simd_sum(t) - lsev[args.N*args.H + h*args.N + i])*args.scale;
+            const float p  = exp(vsimd_sum(tiisg, s)*args.scale + mj - lse);
+            const float ds = p*(vsimd_sum(tiisg, t) - lsev[args.N*args.H + h*args.N + i])*args.scale;
             for (int c = 0; c < nq; ++c) {
                 gk[c] += ds*((device const float *) qp)[tiisg + 32*c];
             }
@@ -211,8 +217,10 @@ kernel void kernel_flash_attn_back_scale(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     const ushort ntg = FAB_SCALE_NT;
     threadgroup float * smax = (threadgroup float *) shmem;
     float mx = 0.0f;
@@ -222,7 +230,7 @@ kernel void kernel_flash_attn_back_scale(
             mx = max(mx, fabs(row[c]));
         }
     }
-    mx = simd_max(mx);
+    mx = vsimd_max(tiisg, mx);
     if (tiisg == 0) {
         smax[sgitg] = mx;
     }
@@ -295,7 +303,10 @@ kernel void kernel_flash_attn_back_stats(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     const float ds = ((device const float *) (dst + args.offs_lse))[2*args.N*args.H]; // the dO scale
     const int D  = args.D;
     const int h  = tgpig.y;
@@ -374,7 +385,10 @@ kernel void kernel_flash_attn_back_dkv(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     const float ds = ((device const float *) (dst + args.offs_lse))[2*args.N*args.H]; // the dO scale
     const int D  = args.D;
     const int hk = tgpig.y;
@@ -466,7 +480,10 @@ kernel void kernel_flash_attn_back_dq(
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     const float ds = ((device const float *) (dst + args.offs_lse))[2*args.N*args.H]; // the dO scale
     const int D  = args.D;
     const int h  = tgpig.y;
