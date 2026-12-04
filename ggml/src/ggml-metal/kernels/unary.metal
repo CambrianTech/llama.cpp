@@ -2,6 +2,7 @@
 
 constant short FC_unary_op [[function_constant(FC_UNARY + 0)]];
 constant bool  FC_unary_cnt[[function_constant(FC_UNARY + 1)]];
+constant bool  FC_unary_mul[[function_constant(FC_UNARY + 2)]]; // fused UNARY + MUL: dst = unary(src0)*src1
 
 template <typename T, typename U>
 inline constexpr T ggml_metal_unary_cast(U x) {
@@ -26,13 +27,16 @@ kernel void kernel_unary_impl(
         constant ggml_metal_kargs_unary & args,
         device const char * src0,
         device       char * dst,
+        device const char * src1,
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
         ushort3   ntg[[threads_per_threadgroup]]) {
 #define FC_OP  FC_unary_op
 #define FC_CNT FC_unary_cnt
+#define FC_MUL FC_unary_mul
 
     device const T0 * src0_ptr;
+    device const T0 * src1_ptr; // laid out exactly like src0 (only read when FC_MUL)
     device       T  * dst_ptr;
 
     int i0;
@@ -41,6 +45,7 @@ kernel void kernel_unary_impl(
         i0 = tgpig.x*ntg.x + tpitg.x;
 
         src0_ptr = (device const T0 *) (src0);
+        src1_ptr = (device const T0 *) (src1);
         dst_ptr  = (device       T  *) (dst);
     } else {
         const int i03 = tgpig.z;
@@ -51,6 +56,7 @@ kernel void kernel_unary_impl(
         i0 = k0*ntg.x + tpitg.x;
 
         src0_ptr = (device const T0 *) (src0 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01);
+        src1_ptr = (device const T0 *) (src1 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01);
         dst_ptr  = (device       T  *) (dst  + i03*args.nb3  + i02*args.nb2  + i01*args.nb1 );
     }
 
@@ -68,6 +74,12 @@ kernel void kernel_unary_impl(
         }
 
         const TC x = (TC) src0_ptr[i0];
+
+        // read before dst is written: the fused output may be in place over src1
+        TC y = TC(1.0f);
+        if (FC_MUL) {
+            y = (TC) src1_ptr[i0];
+        }
 
         if (FC_OP == OP_UNARY_NUM_SCALE) {
             dst_ptr[i0] = ggml_metal_unary_cast<T>(args.scale * x + args.bias);
@@ -198,10 +210,15 @@ kernel void kernel_unary_impl(
             const TC y_neg   = (exp(clamped) - TC(1.0f) - xi) * TC(args.slope) + TC(args.bias) * xi;
             dst_ptr[i0] = ggml_metal_unary_cast<T>(gate * y_pos + (TC(1.0f) - gate) * y_neg);
         }
+
+        if (FC_MUL) {
+            dst_ptr[i0] = ggml_metal_unary_cast<T>(((TC) dst_ptr[i0]) * y);
+        }
     }
 
 #undef FC_OP
 #undef FC_CNT
+#undef FC_MUL
 }
 
 typedef decltype(kernel_unary_impl<float, float, float>) kernel_unary_t;
