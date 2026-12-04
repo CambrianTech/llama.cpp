@@ -37,6 +37,31 @@ model. Beyond single-stream speed, the fork keeps many minds on one copy of the 
 without recomputing their contexts, and brings every context back after a restart; those sections follow, and
 their own measured tables are owed.
 
+## What sage adds, at a glance
+
+| Area | Enhancement | Where |
+|---|---|---|
+| Speed | Two-pass output head; penalties that visit only the penalized tokens; activation and multiply fused on Metal; a 6-bit projection recipe | [Decode speed](#decode-speed-on-apple-silicon) |
+| Measurement | Per-step and per-kernel GPU timing on Metal, device-timed events on CUDA | [Find where the time goes](#find-where-your-own-models-time-goes) |
+| Many minds | A persona owns her context; switching is a bind; restart keeps every context; checkpoints and rewind; an adapter set per sequence; decode without the CPU waiting on the GPU | [Many minds on one model](#many-minds-on-one-model) |
+| Learning | Training rows in the serving batch; backward kernels on Metal and CUDA; routing recorded as it was lived | [Learning in place](#learning-in-place) |
+| Memory | Mixture-of-experts weights resident by measured use; quantization that fits a device | [Mixture-of-experts on small memory](#mixture-of-experts-on-small-memory) |
+| Runtime | Components, latest-value state, ordered streams and one prioritized worker set | [A small runtime](#a-small-runtime-for-the-engines-own-work) |
+
+## Compatible with llama.cpp
+
+Every enhancement is an addition, and each is off until it is asked for. A program written for llama.cpp
+compiles and runs against sage unchanged, the same GGUF model files load, and the tools take the same flags.
+Checked against the upstream commit this line last merged (225a5345b, 2026-11-22), in `include/llama.h`:
+
+- 101 functions added, none removed.
+- One signature differs: `llama_opt_init` returns `bool` where upstream returns `void`. A caller that ignores
+  the result compiles as before.
+- Saved session and sequence-state files carry a newer format version (12 and 5, against upstream 11 and 4),
+  because a saved sequence holds more here. Treat a state file as belonging to the build that wrote it.
+
+Continuum itself uses the additions through this same public header; nothing it relies on is private to it.
+
 ## Decode speed on Apple silicon
 
 Measured on one machine and one model, priced one change at a time. A row counts only when it is faster in paired
