@@ -1946,12 +1946,16 @@ ggml_tensor * llm_graph_context::build_lm_head(ggml_tensor * cur) const {
     ggml_tensor * coarse = ggml_mul_mat(ctx0, lm_head_coarse, cur); // [n_vocab, n_tokens]
     cb(coarse, "lm_head_coarse", -1);
 
-    // 2. the candidates
-    ggml_tensor * ids = ggml_cont(ctx0, ggml_top_k(ctx0, coarse, (int) K)); // [K, n_tokens]
-    cb(ids, "lm_head_ids", -1);
+    // 2. the candidates: top_k returns a strided view of its argsort; at decode (one token) the K ids are already
+    //    consecutive and a 1-D view reads them in place, so no copy and no op lands between the matmuls
+    ggml_tensor * ids = ggml_top_k(ctx0, coarse, (int) K); // [K, n_tokens]
+    ggml_tensor * ids_flat = n_tokens == 1 ?
+        ggml_view_1d(ctx0, ids, K, 0) :
+        ggml_reshape_1d(ctx0, ggml_cont(ctx0, ids), K*n_tokens);
+    cb(ids_flat, "lm_head_ids", -1);
 
     // 3. exact logits for the candidates: their rows of the exact head, dotted with the hidden state
-    ggml_tensor * rows = ggml_get_rows(ctx0, model.output, ggml_reshape_1d(ctx0, ids, K*n_tokens)); // [n_embd, K*n_tokens]
+    ggml_tensor * rows = ggml_get_rows(ctx0, model.output, ids_flat); // [n_embd, K*n_tokens]
     rows = ggml_reshape_3d(ctx0, rows, n_embd, K, n_tokens);
     ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens)); // [K, 1, n_tokens]
     cb(exact, "lm_head_exact", -1);
@@ -1960,7 +1964,7 @@ ggml_tensor * llm_graph_context::build_lm_head(ggml_tensor * cur) const {
     ggml_tensor * logits = ggml_set_rows(ctx0,
             ggml_reshape_3d(ctx0, coarse, 1, n_vocab, n_tokens),
             ggml_reshape_3d(ctx0, exact,  1, K,       n_tokens),
-            ids);
+            n_tokens == 1 ? ids_flat : ggml_reshape_2d(ctx0, ids_flat, K, n_tokens));
     return ggml_reshape_2d(ctx0, logits, n_vocab, n_tokens);
 }
 
