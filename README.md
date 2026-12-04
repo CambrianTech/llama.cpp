@@ -1,5 +1,7 @@
 # llama.cpp
 
+> **This is sage**, a fork of llama.cpp for many persistent minds on one model: per-mind context switching and restart without re-prefill, learning in place, and measured decode speed-ups on Apple silicon. What is different, with numbers: [SAGE.md](SAGE.md). Everything below is upstream's README and applies unchanged.
+
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
 <div align="center">
