@@ -5733,15 +5733,15 @@ static bool ggml_flash_attn_ext_set_bias_validate(const struct ggml_tensor * a) 
     GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
 
     if (!ggml_flash_attn_ext_has_bias(a)) {
-        return a->src[7] == NULL;
+        return a->src[GGML_FA_SRC_BIAS_IDXS] == NULL;
     }
 
     const struct ggml_tensor * q         = a->src[0];
     const struct ggml_tensor * k         = a->src[1];
     const struct ggml_tensor * mask      = a->src[3];
-    const struct ggml_tensor * rows      = a->src[5];
-    const struct ggml_tensor * bias      = a->src[6];
-    const struct ggml_tensor * bias_idxs = a->src[7];
+    const struct ggml_tensor * rows      = a->src[GGML_FA_SRC_KV_ROWS];
+    const struct ggml_tensor * bias      = a->src[GGML_FA_SRC_BIAS];
+    const struct ggml_tensor * bias_idxs = a->src[GGML_FA_SRC_BIAS_IDXS];
 
     if (!q || !k || !a->src[2] || !mask) {
         return false;
@@ -5792,8 +5792,8 @@ void ggml_flash_attn_ext_set_bias(
         struct ggml_tensor * bias,
         struct ggml_tensor * bias_idxs) {
     GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
-    a->src[6] = bias;
-    a->src[7] = bias_idxs;
+    a->src[GGML_FA_SRC_BIAS] = bias;
+    a->src[GGML_FA_SRC_BIAS_IDXS] = bias_idxs;
     GGML_ASSERT(ggml_flash_attn_ext_set_bias_validate(a));
 }
 

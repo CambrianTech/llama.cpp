@@ -119,7 +119,7 @@ static inline bool ggml_flash_attn_ext_has_bias(const struct ggml_tensor * a) {
         return false;
     }
 
-    return a->src[6] != NULL;
+    return a->src[GGML_FA_SRC_BIAS] != NULL;
 }
 
 static inline bool ggml_flash_attn_ext_bias_is_indexed(const struct ggml_tensor * a) {
@@ -127,7 +127,7 @@ static inline bool ggml_flash_attn_ext_bias_is_indexed(const struct ggml_tensor 
         return false;
     }
 
-    return a->src[7] != NULL;
+    return a->src[GGML_FA_SRC_BIAS_IDXS] != NULL;
 }
 
 static inline float ggml_compute_softplus_f32(float input) {
