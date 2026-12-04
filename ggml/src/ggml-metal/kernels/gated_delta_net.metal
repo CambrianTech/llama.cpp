@@ -117,7 +117,7 @@ kernel void kernel_gated_delta_net_impl(
                 }
             }
 
-            s_k = simd_sum(s_k);
+            s_k = vsimd_sum(tiisg, s_k);
 
             const float d = (v_t - s_k)*beta_t;
 

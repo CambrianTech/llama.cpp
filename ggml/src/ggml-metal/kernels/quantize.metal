@@ -175,7 +175,8 @@ static void concat_copy(device const char * src, device char * dst, const int n,
     }
 
     constexpr int N = 16/sizeof(T);
-    typedef vec<T, N> T16;
+    // 16-byte chunks move as uint4 whatever T is: AMD's compiler miscompiles 8x16-bit vectors
+    typedef uint4 T16;
 
     device const T * x = (device const T *)src;
     device       T * y = (device       T *)dst;
