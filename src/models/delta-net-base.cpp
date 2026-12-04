@@ -300,73 +300,29 @@ ggml_tensor * llm_build_delta_net_base::build_recurrent_attn(
         return build_recurrent_attn_replay(inp, ssm_states_all, q, k, v, g, b, s, il);
     }
 
-    const auto * mctx_cur   = inp->mctx;
-    const auto   kv_head    = mctx_cur->get_head();
-    const uint32_t mem_size = mctx_cur->get_size();
+    // a rollback replays the kept tokens, the gdn op does not write state snapshots
+    GGML_ASSERT(cparams.n_rs_seq == 0);
 
-    const int64_t S_v          = s->ne[0];
-    const int64_t H_v          = s->ne[2];
-    const int64_t n_seqs       = s->ne[3];
-    const int64_t n_seq_tokens = q->ne[2];
+    const auto    kv_head = inp->mctx->get_head();
+    const int64_t n_seqs  = s->ne[3];
 
-    const bool keep = rs_keep() > 1;
+    auto attn_out = build_delta_net(q, k, v, g, b, s);
+    ggml_tensor * output    = attn_out.first;
+    ggml_tensor * new_state = attn_out.second;
+    cb(output, "attn_output", il);
+    cb(new_state, "new_state", il);
 
-    if (!keep) {
-        auto attn_out = build_delta_net(q, k, v, g, b, s);
-        ggml_tensor * output    = attn_out.first;
-        ggml_tensor * new_state = attn_out.second;
-        cb(output, "attn_output", il);
-        cb(new_state, "new_state", il);
-
-        if (inp->s_write_main) {
-            auto rows = ggml_reshape_2d(ctx0, ggml_cont(ctx0, new_state), hparams.n_embd_s(), n_seqs);
-            ggml_build_forward_expand(gf, ggml_set_rows(ctx0, ssm_states_all, rows, inp->s_write_main));
-        } else {
+    if (inp->s_write_main) {
+        // Continuum: rows written by index keep the graph reusable across head moves (llama-graph-train.cpp)
+        auto rows = ggml_reshape_2d(ctx0, ggml_cont(ctx0, new_state), hparams.n_embd_s(), n_seqs);
+        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, ssm_states_all, rows, inp->s_write_main));
+    } else {
         ggml_build_forward_expand(gf,
                 ggml_cpy(ctx0, new_state,
                     ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs, ssm_states_all->nb[1],
                         kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
-        }
-        build_walk_state_exit(ssm_states_all, new_state);
-
-        return output;
     }
-
-    const int64_t D = S_v * S_v * H_v;
-    const int64_t K = rs_keep();
-
-    // state s is 4D [S_v, S_v, H_v, n_seqs]; K snapshot slots are written into the output.
-    ggml_tensor * gdn_out = ggml_gated_delta_net(ctx0, q, k, v, g, b, s, K);
-    const int64_t attn_score_elems    = S_v * H_v * n_seq_tokens * n_seqs;
-    const int64_t state_size_per_snap = S_v * S_v * H_v * n_seqs;
-
-    ggml_tensor * output = ggml_view_4d(ctx0, gdn_out,
-        S_v, H_v, n_seq_tokens, n_seqs,
-        ggml_row_size(gdn_out->type, S_v),
-        ggml_row_size(gdn_out->type, S_v * H_v),
-        ggml_row_size(gdn_out->type, S_v * H_v * n_seq_tokens),
-        0);
-    cb(output, "attn_output", il);
-
-    const size_t row_size = hparams.n_embd_s() * ggml_element_size(ssm_states_all);
-
-    // op writes the last min(n_seq_tokens, K) snapshots; trailing slots are left unwritten
-    const int64_t n_written = std::min<int64_t>(n_seq_tokens, K);
-
-    // write the produced snapshots into the recurrent cache (snapshot slot i -> rollback group i)
-    ggml_tensor * src = ggml_view_3d(ctx0, gdn_out,
-        D, n_seqs, n_written,
-        ggml_row_size(gdn_out->type, D),
-        ggml_row_size(gdn_out->type, state_size_per_snap),
-        ggml_row_size(gdn_out->type, attn_score_elems));
-
-    ggml_tensor * dst = ggml_view_3d(ctx0, ssm_states_all,
-        D, n_seqs, n_written,
-        ssm_states_all->nb[1],
-        (size_t) mem_size * row_size,
-        (size_t) kv_head * row_size);
-
-    ggml_build_forward_expand(gf, ggml_cpy(ctx0, src, dst));
+    build_walk_state_exit(ssm_states_all, new_state); // Continuum (llama-graph-train.cpp)
 
     return output;
 }
