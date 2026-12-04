@@ -1,0 +1,106 @@
+# sage
+
+sage is a fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) built for one job: many persistent minds
+sharing one model on one machine, each with her own long context, switching between them without recomputing
+anything, and learning while they work. It is the inference core of the
+[Continuum](https://github.com/CambrianTech/continuum) SAGE engine, and it runs on its own as a drop-in llama.cpp.
+
+Everything here that fits upstream is offered upstream as a pull request. The `llama_*` API, the tools and the
+file layout are upstream's, so anything that builds against llama.cpp builds against sage:
+
+```sh
+git clone https://github.com/CambrianTech/sage
+cmake -S sage -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+build/bin/llama-server -m model.gguf -ngl 99
+```
+
+## Decode speed on Apple silicon
+
+Measured on one machine and one model, priced one change at a time. A row counts only when it is faster in paired
+runs on a quiet machine and its output quality passes.
+
+M5 Max (64 GB), Qwen3.6-35B-A3B Q4_K_M, all layers on Metal, single stream. Baseline 72.1 tokens/s. 2026-12-04.
+
+| Change | Speed | Quality against the exact output | State |
+|---|---|---|---|
+| Output head in two passes: a 2-bit copy of the head ranks the vocabulary, the exact rows re-score the top 4,096 | +4.0% (70.6 to 73.5 tokens/s) | greedy text byte-identical over 513 tokens; KL divergence 0.0021; same top token 99.95% | #181 |
+| Projection weights at 6 bits instead of 8 (a `llama-quantize` recipe, no code) | +7.9% (72.1 to 77.9 tokens/s) | KL divergence 0.0126; perplexity x1.0007; same top token 94.0% | recipe in #178 |
+| Repetition penalty visits the penalized tokens, not the whole vocabulary (CPU, every backend) | 421 to 38 us per token at 262k tokens of vocabulary | identical logits, asserted token by token | #180 |
+| Activation and multiply fused into one Metal kernel | 1,464 to 1,394 kernels per token; tokens/s gain inside the noise so far | all 20,498 Metal backend tests pass | #179 |
+
+The two speed rows act on different weights and have not yet been run together; the combined number goes here
+when it has been.
+
+A yardstick for the quality column: on this model, any change to the last bit of arithmetic (turning off
+upstream's own kernel fusions, for example) moves the output by a KL divergence of 0.0024. Anything at or under
+that is indistinguishable from rounding.
+
+### Find where your own model's time goes
+
+`GGML_METAL_TIMING=1` prints, per decode step, the host encode time and the GPU's own busy time.
+`GGML_METAL_TIMING=2` runs each kernel in its own command buffer and prints GPU time by operation:
+
+```
+per op over 256 graphs: 16.441 ms and 1464.5 kernels a graph
+  MUL_MAT       9.289 ms a graph ( 56.5%),  391.0 kernels over  391.0 nodes,  23.76 us a kernel
+  MUL_MAT_ID    3.142 ms a graph ( 19.1%),  120.0 kernels over  120.0 nodes,  26.18 us a kernel
+  RMS_NORM      0.689 ms a graph (  4.2%),  191.0 kernels over  382.0 nodes,   3.60 us a kernel
+```
+
+That table is how the rows above were chosen: on this model three quarters of the GPU's time is matrix-vector
+products that are bound by memory bandwidth, so the wins come from reading fewer bytes per token.
+
+## Many minds on one model
+
+What upstream calls a sequence, sage treats as a mind with memory she owns.
+
+- **A persona owns her state.** `llama_persona` holds one mind's attention cache and recurrent state as blocks
+  she owns, apart from the context that computes on them (`src/llama-persona*.{h,cpp}`).
+- **Switching is a bind.** `llama_persona_bind` points a stream at her blocks. On unified memory that is a pointer
+  exchange; on a discrete GPU her rows move over the copy queue (`src/llama-persona-rows.*`).
+- **Restart keeps every context.** `llama_persona_write_file` and `llama_persona_read_file` put her blocks on disk
+  and bring them back, so a restart resumes each mind where she was without prefilling her context again.
+- **Checkpoints and rewind.** `llama_persona_checkpoint_take` and `_rewind` return a mind to an earlier position
+  without recomputing what came before it.
+- **An adapter set per sequence.** One decode step serves minds wearing different LoRA adapters
+  (`src/llama-adapter-seq.*`).
+- **The CPU does not wait on the GPU.** A decode's outputs stay readable while the next decode is queued behind
+  it (`src/llama-output-ring.*`), and one owner decides whether anything must wait for the device
+  (`src/llama-device-fences.*`).
+
+## Learning in place
+
+- **Training rows ride the serving batch.** A labelled row goes through the same `llama_batch` as decode
+  (`src/llama-batch-label.cpp`), so a LoRA learns from a mind's own work on the loaded weights
+  (`src/llama-context-learn*.cpp`, `llama_opt_*`).
+- **Backward kernels on the GPU** for attention and the recurrent layers on Metal and CUDA
+  (`fa_back`, `out_prod`, `gated_delta_net_back`).
+- **Routing as she lived it.** For a mixture-of-experts model, the experts each token used are recorded and can be
+  pinned, so a lesson replays the computation that produced the answer (`src/llama-lived-routing.*`).
+
+## Mixture-of-experts on small memory
+
+- **Experts by measured use.** Expert weights can live in a streaming container and stay resident according to
+  how often they are routed to (`ggml/src/ggml-moe-*.h`).
+- **Quantization that fits a device.** `llama-quantize` additions to keep named tensors, and to write a manifest
+  of what must stay resident (`src/llama-quant-device-fit.*`).
+
+## A small runtime for the engine's own work
+
+`src/sage/` holds the pieces the engine thread is being rebuilt on: components with typed intake, latest-value
+state that readers never wait on, ordered streams, and one prioritized worker set. Their tests are in
+`tests/sage/`.
+
+## Receipts
+
+Numbers above carry their machine, model and date. The running ledger, with the changes that were measured and
+rejected, is the first table of [#178](https://github.com/CambrianTech/sage/pull/178). The persona, learning and
+mixture-of-experts sections describe what is in the tree; their own measured tables are owed here and will be
+added as each is run on the model above.
+
+## Upstream
+
+sage tracks `ggml-org/llama.cpp` and merges it regularly (`docs/continuum/`). Fork additions live in their own
+files with one-line hooks into upstream's code, so each one can be offered upstream as a pull request and a sync
+stays mechanical. llama.cpp is the work of Georgi Gerganov and its contributors, under the MIT license; so is this.
