@@ -872,7 +872,6 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
 
     // UNARY + MUL: this kernel also multiplies by the MUL's other operand and writes the MUL's output
     const ggml_tensor * mul = ggml_metal_op_unary_fused_mul(ctx, idx);
-    const ggml_tensor * mul_src = mul == nullptr ? op->src[0] : (mul->src[0] == op ? mul->src[1] : mul->src[0]);
 
     ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
     ggml_metal_buffer_id bid_dst  = ggml_metal_get_buffer_id(mul ? mul : op);
@@ -938,7 +937,10 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
     ggml_metal_encoder_set_buffer  (enc, bid_src0, 1);
     ggml_metal_encoder_set_buffer  (enc, bid_dst,  2);
-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul_src), 3);
+    if (mul) {
+        // the unfused pipelines compile src1 away, so only the fused one binds it
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(mul->src[0] == op ? mul->src[1] : mul->src[0]), 3);
+    }
 
     if (pipeline.cnt) {
         const int n = pipeline.c4 ? ggml_nelements(op)/4 : ggml_nelements(op);
