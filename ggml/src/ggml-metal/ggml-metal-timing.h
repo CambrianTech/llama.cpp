@@ -19,6 +19,15 @@ void ggml_metal_timing_encode_end(void);
 // The graph's command buffers have completed (call in synchronize, after their status is checked).
 void ggml_metal_timing_completed(const id<MTLCommandBuffer> * bufs, int n);
 
+// GGML_METAL_TIMING=2: which kernels hold a step's GPU time (ggml-metal-timing-ops.m). When on, the graph is
+// run by ggml_metal_timing_run_per_op in place of the production encode.
+struct ggml_cgraph;
+struct ggml_metal_device;
+struct ggml_metal_fusion_info;
+bool ggml_metal_timing_per_op(void);
+// ggml_status as int: this header stays free of ggml.h.
+int  ggml_metal_timing_run_per_op(struct ggml_metal_device * dev, struct ggml_cgraph * gf, struct ggml_metal_fusion_info * finfo);
+
 #ifdef __cplusplus
 }
 #endif
