@@ -310,8 +310,10 @@ kernel void kernel_gated_delta_net_back_impl(
         device       float * seg,
         uint3 tgpig[[threadgroup_position_in_grid]],
         ushort tiitg[[thread_index_in_threadgroup]],
-        ushort sgitg[[simdgroup_index_in_threadgroup]],
-        ushort tiisg[[thread_index_in_simdgroup]]) {
+        GGML_VSIMD_ARGS_TID(ushort)) {
+    const ggml_vlane tiisg = GGML_VLANE_OF(tiitg);
+    const ushort sgitg = tiisg.group;
+
     constexpr int SS  = S_v*S_v;
     constexpr int NSG = S_v/32 > 0 ? S_v/32 : 1;
 
@@ -352,7 +354,7 @@ kernel void kernel_gated_delta_net_back_impl(
 
     // a sum over the threadgroup, valid in every thread
     auto tg_sum = [&](float x) {
-        float r = simd_sum(x);
+        float r = vsimd_sum(tiisg, x);
         if (NSG > 1) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (tiisg == 0) {
