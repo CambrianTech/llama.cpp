@@ -50,7 +50,9 @@ their own measured tables are owed.
 
 ## Compatible with llama.cpp
 
-Every enhancement is an addition, and each is off until it is asked for. A program written for llama.cpp
+Every enhancement is an addition. The ones that change behaviour (two-pass head, personas, learning, expert
+residency) are off until asked for; the speed changes that keep the output within rounding (kernel fusion, the
+penalty sampler) are always on. A program written for llama.cpp
 compiles and runs against sage unchanged, the same GGUF model files load, and the tools take the same flags.
 Checked against the upstream commit this line last merged (225a5345b, 2026-11-22), in `include/llama.h`:
 
@@ -58,9 +60,11 @@ Checked against the upstream commit this line last merged (225a5345b, 2026-11-22
 - One signature differs: `llama_opt_init` returns `bool` where upstream returns `void`. A caller that ignores
   the result compiles as before.
 - Saved session and sequence-state files carry a newer format version (12 and 5, against upstream 11 and 4),
-  because a saved sequence holds more here. Treat a state file as belonging to the build that wrote it.
+  because a saved sequence holds more here. A file saved by upstream llama.cpp is refused by sage with a version
+  error, and the reverse, so neither ever misreads the other. Reading upstream's format is owed.
 
-Continuum itself uses the additions through this same public header; nothing it relies on is private to it.
+Continuum uses the additions through the same public headers (`llama.h`, and `common.h`, `chat.h`, `sampling.h`
+from `common/`); its C++ boundary includes nothing from `src/`.
 
 ## Decode speed on Apple silicon
 
