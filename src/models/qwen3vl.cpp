@@ -167,7 +167,7 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     int64_t n_vocab_in  = model.tok_embd->ne[1];
     int64_t n_vocab_out = model.output->ne[1];

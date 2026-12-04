@@ -910,6 +910,8 @@ struct llm_graph_params {
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
 
+    ggml_tensor * lm_head_coarse = nullptr; // the two-pass LM head's coarse copy of the output head (nullptr: the exact head)
+
     ggml_tensor * layer_inp_dev = nullptr; // own layer input device buffer (write)
     ggml_tensor * layer_inp_src = nullptr; // ctx_other's layer input device buffer (read)
     ggml_tensor * h_nextn_dev   = nullptr; // own h_nextn device buffer (write)
@@ -1241,6 +1243,8 @@ struct llm_graph_context {
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
 
+    ggml_tensor * lm_head_coarse; // see llm_graph_params
+
     // Continuum (llama-graph-train.cpp)
     const llama_adapter_lora     * shadow;
     const uint32_t                 n_shadow_rows;
@@ -1299,6 +1303,11 @@ struct llm_graph_context {
     // scale tensor of a weight, nullptr if it has none
     ggml_tensor * get_weight_scale(const ggml_tensor * w) const;
     ggml_tensor * get_input_scale(const ggml_tensor * w) const;
+
+    // the LM head: the exact output matmul, or the two-pass head (a coarse copy ranks the vocabulary, the exact head
+    // re-scores cparams.n_lm_head_candidates of it) when the context built a coarse copy. Every model's head goes through here.
+    ggml_tensor * build_lm_head(
+              ggml_tensor * cur) const;
 
     // do mat_mul, while optionally apply lora and the weight scale
     ggml_tensor * build_lora_mm(

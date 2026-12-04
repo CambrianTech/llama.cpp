@@ -200,7 +200,7 @@ llama_model_gemma_embedding2::graph::graph(const llm_graph_params & params) :
     cb(cur, "result_norm", -1);
 
     // projecting per token is equivalent to projecting after mean pooling
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_embd", -1);
     res->t_embd = cur;
 }

@@ -478,7 +478,7 @@ llama_model_raon1_mini::graph::graph(const llm_graph_params & params) : llm_buil
     cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

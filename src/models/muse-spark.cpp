@@ -207,7 +207,7 @@ llama_model_muse_spark::graph::graph(const llm_graph_params & params)
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
 
     if (hparams.f_final_logit_softcapping) {

@@ -117,7 +117,7 @@ llama_model_moshi::graph::graph(const llm_graph_params & params) : llm_graph_con
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     // pad the logits of the input-only tokens with -inf
     const int64_t pad = model.tok_embd->ne[1] - model.output->ne[1];

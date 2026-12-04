@@ -133,7 +133,7 @@ llama_model_seed_oss::graph::graph(const llm_graph_params & params) : llm_graph_
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

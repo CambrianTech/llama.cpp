@@ -161,7 +161,7 @@ llama_model_mpt::graph::graph(const llm_graph_params & params) : llm_graph_conte
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

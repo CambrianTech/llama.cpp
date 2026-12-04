@@ -250,7 +250,7 @@ llama_model_limite::graph::graph(const llm_graph_params & params) : llm_graph_co
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     // scale * sigmoid((x + shift) / temperature)
     const auto & cap = hparams.final_logit_sigmoid_capping;

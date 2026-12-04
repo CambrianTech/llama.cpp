@@ -2787,6 +2787,30 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
     add_opt(common_arg(
+        {"--lm-head-candidates"}, "N",
+        "two-pass LM head: a coarse copy of the output head ranks the vocabulary and the exact head re-scores N candidates per token (default: 0, the exact head)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.n_lm_head_candidates = (uint32_t) value;
+        }
+    ).set_env("LLAMA_ARG_LM_HEAD_CANDIDATES"));
+    add_opt(common_arg(
+        {"--lm-head-coarse-type"}, "TYPE",
+        "the two-pass LM head's coarse copy type, a ggml type that quantizes without an imatrix (default: q2_K)",
+        [](common_params & params, const std::string & value) {
+            for (int t = 0; t < GGML_TYPE_COUNT; ++t) {
+                const char * name = ggml_type_name((ggml_type) t);
+                if (name && value == name) {
+                    params.lm_head_coarse_type = (ggml_type) t;
+                    return;
+                }
+            }
+            throw std::invalid_argument("unknown ggml type " + value);
+        }
+    ).set_env("LLAMA_ARG_LM_HEAD_COARSE_TYPE"));
+    add_opt(common_arg(
         {"-ncffn", "--n-cpu-ffn"}, "N",
         "keep the dense FFN weights of the first N layers in the CPU\n"
         "(dense models; for MoE expert weights use --n-cpu-moe)",

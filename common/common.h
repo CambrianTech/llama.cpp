@@ -623,6 +623,9 @@ struct common_params {
     size_t moe_cache_size      = 0;    // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
     float  moe_cache_cpu_share = 0.0f; // share of the MoE cache misses computed on the CPU instead of uploaded
 
+    uint32_t  n_lm_head_candidates = 0;            // two-pass LM head: candidates re-scored exactly per token, 0 = the exact head
+    ggml_type lm_head_coarse_type  = GGML_TYPE_Q2_K; // the coarse copy's type
+
     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
 
     // multimodal models (see tools/mtmd)
