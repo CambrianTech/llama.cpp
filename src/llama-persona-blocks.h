@@ -150,6 +150,12 @@ struct llama_persona_blocks {
     // this memory that holds her rows, whatever window a restart's planner chose (CONTINUUM-ENGINE 4.16)
     uint64_t               kv_rows   = 0;
     uint64_t               rs_layout = 0;
+    // A saved mind owns one recurrent cell. The groups, layers, types and widths
+    // still identify its rows when the next context has a different cell count.
+    uint64_t               rs_rows = 0;
+    bool accepts_recorded_rs(uint64_t layout, bool recorded_context) const {
+        return layout == rs_rows || (recorded_context && layout == rs_layout);
+    }
     llama_persona_geometry geometry;
     llama_kv_stream_blocks kv;
     llama_rs_seq_blocks    rs;
