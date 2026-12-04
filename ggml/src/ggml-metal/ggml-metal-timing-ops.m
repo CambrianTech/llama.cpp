@@ -2,9 +2,9 @@
 //
 // The step's graph is run one kernel (or one fused group) per command buffer, each waited for, and the
 // GPU's own start-to-end time of each is summed by the op that leads it. A measuring mode only: it
-// serializes the step, so its total is slower than the step it explains. Every buffer also carries a fixed
-// GPU time of its own (the M5, 2026-12-04: 21 to 36 us across two runs for a kernel that does no work, SCALE of one row), so
-// a class is read as (its us a kernel - the cheapest class's) x its kernels, never as its raw share.
+// serializes the step, so its total is slower than the step it explains. Every buffer also carries a small
+// GPU time of its own (the M5, 2026-12-04: about 2 us for an elementwise kernel on a quiet GPU, 20 to 36 us when other
+// work shares it), so compare classes within one run, and read a class against the cheapest class of that run.
 #import "ggml-metal-timing.h"
 
 #import "ggml-impl.h"
@@ -28,7 +28,7 @@ bool ggml_metal_timing_per_op(void) {
 enum { REPORT_EVERY = 256 };
 static double op_seconds[GGML_OP_COUNT];
 static long   op_kernels[GGML_OP_COUNT]; // command buffers that ran GPU work
-static long   op_nodes[GGML_OP_COUNT];   // graph nodes those covered (more than kernels where fused)
+static long   op_nodes[GGML_OP_COUNT];   // kept graph nodes those covered (more than kernels where fused)
 static int    n_graphs;
 
 static void report(void) {
@@ -57,33 +57,46 @@ static void report(void) {
 int ggml_metal_timing_run_per_op(struct ggml_metal_device * dev, struct ggml_cgraph * gf, struct ggml_metal_fusion_info * finfo) {
     id<MTLCommandQueue> queue = (id<MTLCommandQueue>) ggml_metal_device_get_queue(dev);
     const int n_nodes = ggml_graph_n_nodes(gf);
-    for (int i = 0; i < n_nodes;) {
+
+    // the nodes the encoder keeps (it drops views and empty tensors, and counts a fused group in kept nodes)
+    int * kept = malloc(sizeof(int) * (size_t) (n_nodes > 0 ? n_nodes : 1));
+    if (kept == NULL) {
+        return GGML_STATUS_ALLOC_FAILED;
+    }
+    int n_kept = 0;
+    for (int i = 0; i < n_nodes; ++i) {
+        const struct ggml_tensor * node = ggml_graph_node(gf, i);
+        if (!ggml_op_is_empty(node->op) && !ggml_is_empty(node)) {
+            kept[n_kept++] = i;
+        }
+    }
+
+    int status = GGML_STATUS_SUCCESS;
+    for (int k = 0; k < n_kept && status == GGML_STATUS_SUCCESS;) {
         @autoreleasepool {
             id<MTLCommandBuffer> cmd_buf = [queue commandBuffer];
             // the encoder sees the rest of the graph, so it fuses from this node exactly what production fuses;
             // only that one kernel goes into this buffer
-            ggml_metal_op_t op = ggml_metal_op_init(dev, cmd_buf, gf, finfo, i, n_nodes, false, false, 0);
+            ggml_metal_op_t op = ggml_metal_op_init(dev, cmd_buf, gf, finfo, kept[k], n_nodes, false, false, 0);
             const int covered = ggml_metal_op_encode(op, 0);
-            const bool encoded = covered > 0;
             ggml_metal_op_free(op);
             [cmd_buf commit];
             [cmd_buf waitUntilCompleted];
-            if (!encoded || cmd_buf.status != MTLCommandBufferStatusCompleted) {
-                return GGML_STATUS_FAILED;
-            }
-            const double spent = cmd_buf.GPUEndTime - cmd_buf.GPUStartTime;
-            // a view dispatches nothing: its buffer is empty and its GPU time is the scheduler's, not a kernel's
-            if (spent > 0.0 && !ggml_op_is_empty(ggml_graph_node(gf, i)->op)) {
-                const enum ggml_op lead = ggml_graph_node(gf, i)->op;
-                op_seconds[lead] += spent;
+            if (covered <= 0 || cmd_buf.status != MTLCommandBufferStatusCompleted) {
+                status = GGML_STATUS_FAILED;
+            } else {
+                const enum ggml_op lead = ggml_graph_node(gf, kept[k])->op;
+                op_seconds[lead] += cmd_buf.GPUEndTime - cmd_buf.GPUStartTime;
                 op_kernels[lead] += 1;
                 op_nodes[lead]   += covered;
+                k += covered;
             }
-            i += covered;
         }
     }
-    if (++n_graphs == REPORT_EVERY) {
+    free(kept);
+
+    if (status == GGML_STATUS_SUCCESS && ++n_graphs == REPORT_EVERY) {
         report();
     }
-    return GGML_STATUS_SUCCESS;
+    return status;
 }
