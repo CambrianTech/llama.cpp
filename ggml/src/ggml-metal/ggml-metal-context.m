@@ -8,6 +8,7 @@
 #import "ggml-metal-ops.h"
 #import "ggml-metal-fusion.h"
 #import "ggml-metal-timing.h" // Continuum fork: GGML_METAL_TIMING=1 measures each step's encode, GPU work and idle gap
+#import "ggml-metal-replay.h" // Continuum fork: a reused graph replays the encoder calls its first compute recorded
 
 #import <Foundation/Foundation.h>
 
@@ -23,6 +24,7 @@
 
 struct ggml_metal_command_buffer {
     id<MTLCommandBuffer> obj;
+    ggml_metal_replay_t replay; // Continuum fork: this buffer's recorded encoder calls (ggml-metal-replay.h)
 };
 
 struct ggml_metal {
@@ -200,9 +202,12 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
 void ggml_metal_free(ggml_metal_t ctx) {
     GGML_LOG_INFO("%s: deallocating\n", __func__);
 
-    for (int i = 0; i < GGML_METAL_MAX_COMMAND_BUFFERS; ++i) {
+    for (int i = 0; i <= GGML_METAL_MAX_COMMAND_BUFFERS; ++i) { // the main thread's buffer is the last of the MAX + 1
         if (ctx->cmd_bufs[i].obj) {
             [ctx->cmd_bufs[i].obj release];
+        }
+        if (ctx->cmd_bufs[i].replay) {
+            ggml_metal_replay_free(ctx->cmd_bufs[i].replay);
         }
     }
 
@@ -785,6 +790,29 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
 
         id<MTLCommandBuffer> cmd_buf = ctx->cmd_bufs[cb_idx].obj;
 
+        // Continuum fork: a graph the scheduler hands back under the same uid encodes exactly as it did the first
+        // time, so that first encode is recorded and every later one replays it (ggml-metal-replay.h)
+        if (ctx->cmd_bufs[cb_idx].replay == NULL) {
+            ctx->cmd_bufs[cb_idx].replay = ggml_metal_replay_init();
+        }
+        ggml_metal_replay_t replay = ctx->cmd_bufs[cb_idx].replay;
+        const bool replayable = ctx->gf->uid != 0 && ctx->capture_compute != 0 && ctx->debug_graph == 0;
+        if (replayable && ggml_metal_replay_ready(replay, ctx->gf->uid, idx_start, idx_end)) {
+            ggml_metal_encoder_t enc = ggml_metal_encoder_init(cmd_buf, ctx->use_concurrency);
+            ggml_metal_replay_run(replay, enc);
+            ggml_metal_encoder_end_encoding(enc);
+            ggml_metal_encoder_free(enc);
+
+            if (cb_idx < 2 || ctx->abort_callback == NULL) {
+                [cmd_buf commit];
+            }
+            return;
+        }
+        if (replayable) {
+            ggml_metal_replay_record(replay, ctx->gf->uid, idx_start, idx_end);
+        }
+        bool encoded_all = true;
+
         ggml_metal_op_t ctx_op = ggml_metal_op_init(
             ctx->dev,
             cmd_buf,
@@ -800,6 +828,7 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
         for (int idx = 0; idx < ggml_metal_op_n_nodes(ctx_op); ++idx) {
             const int res = ggml_metal_op_encode(ctx_op, idx);
             if (res == 0) {
+                encoded_all = false;
                 break;
             }
 
@@ -808,6 +837,10 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
         ggml_metal_nil_sink_set(NULL);
 
         ggml_metal_op_free(ctx_op);
+
+        if (replayable) {
+            ggml_metal_replay_finish(replay, encoded_all);
+        }
 
         if (cb_idx < 2 || ctx->abort_callback == NULL) {
             [cmd_buf commit];

@@ -15,6 +15,7 @@ ggml_add_backend_library(ggml-metal
                          ggml-metal-tuning.cpp
                          ggml-metal-timing.m
                          ggml-metal-timing-ops.m
+                         ggml-metal-replay.m
                         )
 
 target_link_libraries(ggml-metal PRIVATE
