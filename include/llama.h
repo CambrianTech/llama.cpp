@@ -421,6 +421,13 @@ extern "C" {
         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
 
+        // the two-pass LM head: a coarse copy of the output head ranks the whole vocabulary and the exact head
+        // re-scores this many candidates per token; 0 = the exact head. The coarse copy is quantized at context
+        // creation to lm_head_coarse_type (a type that quantizes without an imatrix). A LoRA on the output head is
+        // refused while this is set: the coarse copy carries no delta.
+        uint32_t       n_lm_head_candidates;
+        enum ggml_type lm_head_coarse_type;
+
         // Abort callback
         // if it returns true, execution of llama_decode() will be aborted
         // currently works only with CPU execution

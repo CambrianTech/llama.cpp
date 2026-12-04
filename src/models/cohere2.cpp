@@ -140,7 +140,7 @@ llama_model_cohere2::graph::graph(const llm_graph_params & params) : llm_graph_c
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     if (f_logit_scale) {
         cur = ggml_scale(ctx0, cur, f_logit_scale);

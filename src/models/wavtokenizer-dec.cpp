@@ -253,7 +253,7 @@ llama_model_wavtokenizer_dec::graph::graph(const llm_graph_params & params) : ll
             LLM_NORM, -1);
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     cur = ggml_add(ctx0, cur, model.output_b);
 

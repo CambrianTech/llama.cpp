@@ -10,6 +10,7 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
+#include "llama-lm-head.h"
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama.h"
@@ -375,6 +376,8 @@ llama_context::llama_context(
     cparams.kv_unified     = params.kv_unified;
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+    cparams.n_lm_head_candidates = params.n_lm_head_candidates;
+    cparams.lm_head_coarse_type  = params.lm_head_coarse_type;
 
     // resolved after flash attention, see resolve_fused_ops()
     {
@@ -614,6 +617,13 @@ llama_context::llama_context(
 
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+        }
+
+        if (cparams.n_lm_head_candidates > 0) {
+            if (cparams.n_lm_head_candidates > (uint32_t) model.vocab.n_tokens()) {
+                throw std::runtime_error(format("two-pass LM head: %u candidates exceed the vocabulary of %d", cparams.n_lm_head_candidates, model.vocab.n_tokens()));
+            }
+            lm_head_coarse = std::make_unique<llama_lm_head_coarse>(model, cparams.lm_head_coarse_type, model.no_alloc());
         }
 
         sched_reserve();
@@ -3137,6 +3147,7 @@ llm_graph_params llama_context::graph_params(
         /*.mctx        =*/ mctx,
         /*.cross       =*/ &cross,
         /*.moe_cache   =*/ moe_cache.get(),
+        /*.lm_head_coarse =*/ lm_head_coarse ? lm_head_coarse->tensor() : nullptr,
         /*.layer_inp_dev =*/ layer_inp_dev,
         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
         /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
@@ -4245,6 +4256,8 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.n_lm_head_candidates        =*/ 0,
+        /*.lm_head_coarse_type         =*/ GGML_TYPE_Q2_K,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -4659,6 +4672,12 @@ int32_t llama_set_adapters_lora(
 
     for (size_t i = 0; i < n_adapters; ++i) { // Continuum: a quarantined generation is never attached live
         if (scales[i] != 0.0f && adapters[i]->restore_quarantined) { return -1; }
+    }
+    // the two-pass LM head's coarse copy carries no adapter delta, so a LoRA on the head is refused, not run inexactly
+    if (ctx->get_cparams().n_lm_head_candidates > 0) {
+        for (size_t i = 0; i < n_adapters; ++i) {
+            if (scales[i] != 0.0f && adapters[i]->get_weight(ctx->get_model().output) != nullptr) { return -2; }
+        }
     }
     ctx->set_adapters_lora(adapters, n_adapters, scales);
 

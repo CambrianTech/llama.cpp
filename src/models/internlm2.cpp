@@ -121,7 +121,7 @@ llama_model_internlm2::graph::graph(const llm_graph_params & params) : llm_graph
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

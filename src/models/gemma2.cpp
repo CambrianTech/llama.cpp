@@ -152,7 +152,7 @@ llama_model_gemma2::graph::graph(const llm_graph_params & params) : llm_graph_co
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     // final logit soft-capping
     cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_final_logit_softcapping);

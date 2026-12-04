@@ -149,7 +149,7 @@ llama_model_pangu_embed::graph::graph(const llm_graph_params & params) : llm_gra
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     if (model.output_b != nullptr) {
         cur = ggml_add(ctx0, cur, model.output_b);

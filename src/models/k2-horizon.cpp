@@ -350,7 +350,7 @@ llama_model_k2_horizon::graph::graph(const llm_graph_params & params) : llm_grap
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

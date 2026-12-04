@@ -265,7 +265,7 @@ llama_model_cohere2moe::graph::graph(const llm_graph_params & params) : llm_grap
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     if (f_logit_scale) {
         cur = ggml_scale(ctx0, cur, f_logit_scale);

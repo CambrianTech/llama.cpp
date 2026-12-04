@@ -371,7 +371,7 @@ llama_model_bailingmoe3::graph::graph(const llm_graph_params & params) :
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = ggml_mul_mat(ctx0, model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }
@@ -498,7 +498,7 @@ llama_model_bailingmoe3::graph_mtp::graph_mtp(const llm_graph_params & params) :
     res->t_h_nextn = cur;
 
     cur = ggml_get_rows(ctx0, cur, inp_out_ids);
-    cur = ggml_mul_mat(ctx0, model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

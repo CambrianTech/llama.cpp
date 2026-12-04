@@ -248,7 +248,7 @@ llama_model_lfm2::graph<iswa>::graph(const llm_graph_params & params) :
     res->t_embd = cur;
 
     if (!cparams.embeddings) {
-        cur = build_lora_mm(model.output, cur, model.output_s);
+        cur = build_lm_head(cur);
         cb(cur, "result_output", -1);
 
         res->t_logits = cur;

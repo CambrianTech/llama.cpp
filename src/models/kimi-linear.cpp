@@ -553,7 +553,7 @@ llama_model_kimi_linear::graph::graph(const llm_graph_params & params) :
     res->t_embd = cur;
 
     // Output
-    cur = ggml_mul_mat(ctx0, model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

@@ -193,7 +193,7 @@ llama_model_arwkv7::graph::graph(const llm_graph_params & params) : llm_build_rw
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur, model.output_s);
+    cur = build_lm_head(cur);
 
     cb(cur, "result_output", -1);
     res->t_logits = cur;

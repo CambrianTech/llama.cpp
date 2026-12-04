@@ -1730,6 +1730,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     mctx             (params.mctx),
     cross            (params.cross),
     moe_cache        (params.moe_cache),
+    lm_head_coarse   (params.lm_head_coarse),
     shadow           (params.shadow), // Continuum
     n_shadow_rows    (params.n_shadow_rows),
     seq_groups       (params.seq_groups), // Continuum
@@ -1820,6 +1821,47 @@ ggml_tensor * llm_graph_context::build_rope_indexer(ggml_tensor * cur, ggml_tens
     ggml_tensor * res = build_rope_impl(ctx0, cur, pos, hparams, rp);
 
     return rp.n_rot > 0 && rp.n_offs > 0 ? ggml_rope_set_offset(res, rp.n_offs) : res;
+}
+
+ggml_tensor * llm_graph_context::build_lm_head(ggml_tensor * cur) const {
+    const uint32_t K = cparams.n_lm_head_candidates;
+    // the exact head when the two-pass head is off, and for a graph with no output rows (the scheduler's reserve
+    // builds one): there is nothing to rank, and a zero-row set_rows is undefined
+    if (K == 0 || lm_head_coarse == nullptr || cur->ne[1] == 0) {
+        return build_lora_mm(model.output, cur, model.output_s);
+    }
+    // a LoRA on the head is refused when adapters attach (llama_set_adapters_lora); the coarse copy carries no delta
+    for (const auto & lora : *loras) {
+        GGML_ASSERT(lora.first->get_weight(model.output) == nullptr && "two-pass LM head with a LoRA on the output head");
+    }
+
+    const int64_t n_embd   = cur->ne[0];
+    const int64_t n_tokens = cur->ne[1];
+    const int64_t n_vocab  = model.output->ne[1];
+
+    // 1. coarse logits over the whole vocabulary, from the low-bit copy
+    ggml_tensor * coarse = ggml_mul_mat(ctx0, lm_head_coarse, cur); // [n_vocab, n_tokens]
+    cb(coarse, "lm_head_coarse", -1);
+
+    // 2. the candidates
+    ggml_tensor * ids = ggml_cont(ctx0, ggml_top_k(ctx0, coarse, (int) K)); // [K, n_tokens]
+    cb(ids, "lm_head_ids", -1);
+
+    // 3. exact logits for the candidates: their rows of the exact head, dotted with the hidden state
+    ggml_tensor * rows = ggml_get_rows(ctx0, model.output, ggml_reshape_1d(ctx0, ids, K*n_tokens)); // [n_embd, K*n_tokens]
+    rows = ggml_reshape_3d(ctx0, rows, n_embd, K, n_tokens);
+    ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens)); // [K, 1, n_tokens]
+    if (model.output_s) {
+        exact = ggml_mul(ctx0, exact, model.output_s);
+    }
+    cb(exact, "lm_head_exact", -1);
+
+    // 4. the exact logits replace the coarse ones at the candidates; the sampler sees one dense vector
+    ggml_tensor * logits = ggml_set_rows(ctx0,
+            ggml_reshape_3d(ctx0, coarse, 1, n_vocab, n_tokens),
+            ggml_reshape_3d(ctx0, exact,  1, K,       n_tokens),
+            ids);
+    return ggml_reshape_2d(ctx0, logits, n_vocab, n_tokens);
 }
 
 ggml_tensor * llm_graph_context::build_lora_mm(

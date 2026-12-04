@@ -132,7 +132,7 @@ llama_model_talkie::graph::graph(const llm_graph_params & params) : llm_graph_co
 
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
     cb(cur, "result_output", -1);
 
