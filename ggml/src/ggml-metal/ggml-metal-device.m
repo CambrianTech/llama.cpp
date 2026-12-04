@@ -1,6 +1,7 @@
 #import "ggml-metal-device.h"
 #include "ggml-metal-ops.h"
 #import "ggml-metal-fusion.h"
+#import "ggml-metal-replay.h"
 
 #import "ggml-impl.h"
 #import "ggml-backend-impl.h"
@@ -876,16 +877,19 @@ void ggml_metal_encoder_set_pipeline(ggml_metal_encoder_t encoder, struct ggml_m
         GGML_ABORT("%s: nil Metal pipeline (missing kernel; see compile_pipeline log above)\n", __func__);
     }
 
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_pipeline(ggml_metal_replay_recording(), pipeline.pipeline); } // Continuum fork
     [encoder->obj setComputePipelineState:pipeline.pipeline->obj];
 
     encoder->simd_width = (int) pipeline.pipeline->obj.threadExecutionWidth;
 }
 
 void ggml_metal_encoder_set_bytes(ggml_metal_encoder_t encoder, void * data, size_t size, int idx) {
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_bytes(ggml_metal_replay_recording(), data, size, idx); } // Continuum fork
     [encoder->obj setBytes:data length:size atIndex:idx];
 }
 
 void ggml_metal_encoder_set_buffer(ggml_metal_encoder_t encoder, struct ggml_metal_buffer_id buffer, int idx) {
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_buffer(ggml_metal_replay_recording(), buffer, idx); } // Continuum fork
     [encoder->obj setBuffer:buffer.metal offset:buffer.offs atIndex:idx];
 }
 
@@ -893,10 +897,12 @@ void ggml_metal_encoder_set_threadgroup_memory_size(ggml_metal_encoder_t encoder
     // ref: https://developer.apple.com/documentation/metal/mtlcomputecommandencoder/setthreadgroupmemorylength(_:index:)
     GGML_ASSERT(size % 16 == 0);
 
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_tg_mem(ggml_metal_replay_recording(), size, idx); } // Continuum fork
     [encoder->obj setThreadgroupMemoryLength:size atIndex:idx];
 }
 
 void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int tg0, int tg1, int tg2, int tptg0, int tptg1, int tptg2) {
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_dispatch(ggml_metal_replay_recording(), tg0, tg1, tg2, tptg0, tptg1, tptg2); } // Continuum fork
     // the virtual-simdgroup scratch: on a pipeline narrower than 32 lanes, one float per thread through
     // which the lanes of a 32-lane virtual simdgroup exchange values (kernels/common.h, ggml_vsimd)
     const size_t n_threads = (size_t) tptg0*tptg1*tptg2;
@@ -907,6 +913,7 @@ void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int 
 }
 
 void ggml_metal_encoder_memory_barrier(ggml_metal_encoder_t encoder) {
+    if (ggml_metal_replay_recording()) { ggml_metal_replay_push_barrier(ggml_metal_replay_recording()); } // Continuum fork
     [encoder->obj memoryBarrierWithScope:MTLBarrierScopeBuffers];
 }
 
@@ -2496,6 +2503,7 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
 }
 
 void ggml_metal_buffer_free(ggml_metal_buffer_t buf) {
+    ggml_metal_replay_buffers_changed(); // Continuum fork: a recorded stream may hold this buffer (ggml-metal-replay.h)
     @autoreleasepool {
         ggml_metal_device_rsets_rm(buf->dev, buf->rset);
 
