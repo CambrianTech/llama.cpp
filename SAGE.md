@@ -77,7 +77,7 @@ M5 Max (64 GB), Qwen3.6-35B-A3B Q4_K_M, all layers on Metal, single stream. Base
 |---|---|---|---|
 | Output head in two passes: a 2-bit copy of the head ranks the vocabulary, the exact rows re-score the top 1,024 | +4.3% (71.3 to 74.4 tokens/s) | greedy text byte-identical over 513 tokens; KL divergence 0.0074; same top token 99.95% | #181 |
 | Projection weights at 6 bits instead of 8 (a `llama-quantize` recipe, no code) | +9.6% (71.3 to 78.2 tokens/s) | KL divergence 0.0126; perplexity x1.0007; same top token 94.0% | recipe in #178 |
-| Repetition penalty visits the penalized tokens, not the whole vocabulary (CPU, every backend) | 421 to 38 us per token at 262k tokens of vocabulary | identical logits, asserted token by token | #180 |
+| Repetition penalty visits the penalized tokens, not the whole vocabulary (CPU, every backend) | 421 to 38 us per token at 262k tokens of vocabulary | identical logits, asserted token by token | #180; offered upstream on [llama.cpp#33509](https://github.com/ggml-org/llama.cpp/pull/33509#issuecomment-7424337594) |
 | Activation and multiply fused into one Metal kernel | 1,464 to 1,394 kernels per token; tokens/s gain inside the noise so far | all 20,498 Metal backend tests pass | #179 |
 
 Re-scoring the top 4,096 instead of 1,024 brings the head under the rounding yardstick below (KL divergence 0.0021)
@@ -155,3 +155,9 @@ added as each is run on the model above.
 sage tracks `ggml-org/llama.cpp` and merges it regularly (`docs/continuum/`). Fork additions live in their own
 files with one-line hooks into upstream's code, so each one can be offered upstream as a pull request and a sync
 stays mechanical. llama.cpp is the work of Georgi Gerganov and its contributors, under the MIT license; so is this.
+
+Offered upstream so far:
+
+| sage change | upstream | state |
+|---|---|---|
+| Penalty sampler indexes only the penalized tokens ([#180](https://github.com/CambrianTech/sage/pull/180)) | suggested on [llama.cpp#33509](https://github.com/ggml-org/llama.cpp/pull/33509#issuecomment-7424337594), an open PR with a slower version of the same idea | awaiting reply |
