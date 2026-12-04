@@ -830,6 +830,23 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
+// UNARY + MUL: the MUL node that the unary kernel at idx also computes, or nullptr when it runs alone
+static const ggml_tensor * ggml_metal_op_unary_fused_mul(ggml_metal_op_t ctx, int idx) {
+    if (ctx->node(idx)->op != GGML_OP_UNARY || !ctx->use_fusion()) {
+        return nullptr;
+    }
+
+    int n = 1;
+    const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+    if (fusion == nullptr || ggml_metal_fusion_get_id(fusion) != GGML_METAL_FUSION_UNARY_MUL) {
+        return nullptr;
+    }
+
+    ctx->count_fusions(fusion);
+
+    return ctx->node(idx + n - 1);
+}
+
 int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -853,8 +870,12 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
 
     GGML_ASSERT(ggml_is_contiguous_rows(op->src[0]));
 
+    // UNARY + MUL: this kernel also multiplies by the MUL's other operand and writes the MUL's output
+    const ggml_tensor * mul = ggml_metal_op_unary_fused_mul(ctx, idx);
+    const ggml_tensor * mul_src = mul == nullptr ? op->src[0] : (mul->src[0] == op ? mul->src[1] : mul->src[0]);
+
     ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
-    ggml_metal_buffer_id bid_dst  = ggml_metal_get_buffer_id(op);
+    ggml_metal_buffer_id bid_dst  = ggml_metal_get_buffer_id(mul ? mul : op);
 
     ggml_metal_kargs_unary args = {
         /*.ne00  =*/ ne00,
@@ -906,7 +927,7 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
         args.val   = ggml_get_op_params_f32(op, 4); // eps
     }
 
-    auto pipeline = ggml_metal_library_get_pipeline_unary(lib, op);
+    auto pipeline = ggml_metal_library_get_pipeline_unary(lib, op, mul != nullptr);
 
     if (pipeline.c4) {
         args.ne00 = ne00/4;
@@ -917,6 +938,7 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
     ggml_metal_encoder_set_buffer  (enc, bid_src0, 1);
     ggml_metal_encoder_set_buffer  (enc, bid_dst,  2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul_src), 3);
 
     if (pipeline.cnt) {
         const int n = pipeline.c4 ? ggml_nelements(op)/4 : ggml_nelements(op);
@@ -932,7 +954,7 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_dispatch_threadgroups(enc, nk0*ne01, ne02, ne03, nth, 1, 1);
     }
 
-    return 1;
+    return mul ? 2 : 1;
 }
 
 int ggml_metal_op_glu(ggml_metal_op_t ctx, int idx) {

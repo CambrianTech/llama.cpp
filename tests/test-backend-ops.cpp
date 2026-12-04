@@ -11346,6 +11346,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                 test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, swap));
             }
             test_cases.emplace_back(new test_unary_mul(op, type, { 5, 7, 11, 13 }));
+            // past 32768 elements: backends that index large tensors row by row (Metal) take a different path
+            test_cases.emplace_back(new test_unary_mul(op, type, { 128, 32, 9, 1 }));
+            test_cases.emplace_back(new test_unary_mul(op, type, { 128, 32, 9, 1 }, true));
             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "pad_unary"));
             // a view only stays out from between the two ops when the unary result is second
             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, true, "pad_other"));

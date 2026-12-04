@@ -187,6 +187,66 @@ static bool ggml_metal_fusion_check_ssm_conv_silu(
     return true;
 }
 
+// UNARY + MUL: the unary kernel multiplies its result by the MUL's other operand and writes the MUL's
+// output. one index reads both inputs, so the operand must be laid out exactly like the unary source
+static bool ggml_metal_fusion_check_unary_mul(
+        const ggml_metal_fusion       * fusion,
+        const ggml_tensor * const     * nodes,
+        const ggml_cgraph             * gf,
+        const int                     * node_idxs,
+              int                       idx,
+              ggml_metal_fusion_mode    mode) {
+    GGML_UNUSED(fusion);
+    GGML_UNUSED(gf);
+    GGML_UNUSED(node_idxs);
+    GGML_UNUSED(idx);
+
+    const ggml_tensor * un  = nodes[0];
+    const ggml_tensor * mul = nodes[1];
+
+    if (un->op != GGML_OP_UNARY || mul->op != GGML_OP_MUL) {
+        return false;
+    }
+
+    const ggml_tensor * x = un->src[0];
+    const ggml_tensor * y = mul->src[0] == un ? mul->src[1] : mul->src[0];
+
+    // the square of the unary result is not this pattern
+    if (y == nullptr || y == un) {
+        return false;
+    }
+
+    if (x->type != un->type || y->type != un->type || mul->type != un->type) {
+        return false;
+    }
+
+    // no broadcast
+    if (!ggml_are_same_shape(y, un) || !ggml_is_contiguous_rows(x) || !ggml_is_contiguous_rows(y)) {
+        return false;
+    }
+
+    for (int i = 0; i < GGML_MAX_DIMS; i++) {
+        if (y->nb[i] != x->nb[i] || mul->nb[i] != un->nb[i]) {
+            return false;
+        }
+    }
+
+    if (mode == GGML_METAL_FUSION_STRUCTURAL) {
+        return true;
+    }
+
+    // written in place over an input, the output must walk it with the same strides
+    if (mul->data != nullptr && (mul->data == x->data || mul->data == y->data)) {
+        for (int i = 0; i < GGML_MAX_DIMS; i++) {
+            if (mul->nb[i] != x->nb[i]) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 // ADD x N: each ADD reads the previous ADD as src0, and all addends must share layout
 // (and, in FULL mode, live in the same Metal buffer)
 static bool ggml_metal_fusion_check_add_chain(
@@ -862,6 +922,8 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
 
 static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
 
+static const std::vector<ggml_op> ops_unary_mul = { GGML_OP_UNARY, GGML_OP_MUL };
+
 static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
@@ -911,6 +973,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
 
     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
+
+    { GGML_METAL_FUSION_UNARY_MUL, ops_unary_mul, {}, false, ggml_metal_fusion_check_unary_mul },
 };
 
 // ---- alloc deps -----------------------------------------------------------
