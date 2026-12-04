@@ -22,7 +22,7 @@ three paired rounds on a quiet machine, 2026-12-04. Two changes account for it, 
 
 | | tokens/s | gain |
 |---|---|---|
-| llama.cpp as it is | 71.3 | |
+| before: stock model file, exact head | 71.3 | |
 | two-pass output head | 74.4 | +4.3% |
 | projection weights at 6 bits | 78.2 | +9.6% |
 | both | 81.8 | **+14.7%** |
