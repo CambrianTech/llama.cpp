@@ -135,11 +135,8 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
     X(MUL_MV,          mul_mv)         \
     X(MUL_MV_MMA,      mul_mv_mma)     \
     X(MUL_MM,          mul_mm)         \
-<<<<<<< HEAD
     X(OUT_PROD,        out_prod)       \
-=======
     X(MUL_MM_TENSOR,   mul_mm_tensor)  \
->>>>>>> upstream/master
     X(QUANTIZE,        quantize)       \
     X(SOFTMAX,         softmax)        \
     X(NORM,            norm)           \
@@ -1150,7 +1147,33 @@ const char * ggml_metal_device_id_token(enum ggml_metal_device_id id) {
     return "GGML_METAL_DEVICE_GENERIC";
 }
 
-<<<<<<< HEAD
+static bool ggml_metal_has_tensor(id<MTLDevice> device) {
+    if (![device supportsFamily:MTLGPUFamilyMetal4_GGML]) {
+        return false;
+    }
+
+    if (getenv("GGML_METAL_TENSOR_DISABLE") != NULL) {
+        return false;
+    }
+
+    if (getenv("GGML_METAL_TENSOR_ENABLE") != NULL) {
+        return true;
+    }
+
+    // enable the tensor API by default for M5+ and A19+
+    // disable it for older chips because with the current implementation it is not useful
+    // - M2 Ultra:   ~5% slower
+    // - M4, M4 Max: no significant difference
+    //
+    // TODO: try to update the tensor API kernels to at least match the simdgroup performance
+    if ([device supportsFamily:MTLGPUFamilyApple10_GGML]) {
+        return true;
+    }
+
+    GGML_LOG_INFO("%s: tensor API disabled for pre-M5 and pre-A19 devices\n", __func__);
+    return false;
+}
+
 // Every physical GPU, the system default first, so MTL0 stays the device it always was; the others
 // follow in the order Metal lists them (an integrated GPU beside a discrete one, an eGPU). Listing
 // them reads their properties only: nothing is created on a GPU until it is used.
@@ -1183,36 +1206,6 @@ int ggml_metal_device_count_phys(void) {
 }
 
 ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) {
-=======
-static bool ggml_metal_has_tensor(id<MTLDevice> device) {
-    if (![device supportsFamily:MTLGPUFamilyMetal4_GGML]) {
-        return false;
-    }
-
-    if (getenv("GGML_METAL_TENSOR_DISABLE") != NULL) {
-        return false;
-    }
-
-    if (getenv("GGML_METAL_TENSOR_ENABLE") != NULL) {
-        return true;
-    }
-
-    // enable the tensor API by default for M5+ and A19+
-    // disable it for older chips because with the current implementation it is not useful
-    // - M2 Ultra:   ~5% slower
-    // - M4, M4 Max: no significant difference
-    //
-    // TODO: try to update the tensor API kernels to at least match the simdgroup performance
-    if ([device supportsFamily:MTLGPUFamilyApple10_GGML]) {
-        return true;
-    }
-
-    GGML_LOG_INFO("%s: tensor API disabled for pre-M5 and pre-A19 devices\n", __func__);
-    return false;
-}
-
-ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
->>>>>>> upstream/master
     ggml_metal_device_t dev = calloc(1, sizeof(struct ggml_metal_device));
 
     assert(dev != NULL);
@@ -2109,17 +2102,13 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                     has_simdgroup_reduction, op, true,
                     ggml_metal_op_mul_mat_use_mm(op, has_simdgroup_mm));
         case GGML_OP_MUL_MAT_ID:
-<<<<<<< HEAD
             // [MOE-GATHER #23] pointer-table MUL_MAT_ID (src[3] = expert base-offset
             // table, docs/serving/MOE-GATHER-MULMATID.md): implemented on BOTH
             // Metal families (mv_id decode + mm_id prefill). Table must be I64.
             if (op->src[3] != NULL && op->src[3]->type != GGML_TYPE_I64) {
                 return false;
             }
-            if (!ggml_metal_supports_mul_mat_src1_prec(op, dev->props.has_tensor)) {
-=======
             if (!ggml_metal_supports_mul_mat_src1_prec(op, dev->props.has_bfloat)) {
->>>>>>> upstream/master
                 return false;
             }
             return ggml_metal_supports_mul_mat_op(
@@ -2200,10 +2189,6 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                 };
             }
         case GGML_OP_GET_ROWS:
-<<<<<<< HEAD
-            // NVFP4 has Metal get_rows kernels (kernels/quantize.metal, Continuum)
-=======
->>>>>>> upstream/master
             return op->src[0]->type != GGML_TYPE_TQ1_0 &&
                    op->src[0]->type != GGML_TYPE_F8_E4M3;
         case GGML_OP_SET_ROWS:

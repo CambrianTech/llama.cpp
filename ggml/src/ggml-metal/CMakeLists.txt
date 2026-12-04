@@ -60,11 +60,8 @@ set(METALLIB_KERNEL_SOURCES
     kernels/mul_mv.metal
     kernels/mul_mv_mma.metal
     kernels/mul_mm.metal
-<<<<<<< HEAD
     kernels/out_prod.metal
-=======
     kernels/mul_mm_tensor.metal
->>>>>>> upstream/master
     kernels/quantize.metal
     kernels/softmax.metal
     kernels/norm.metal

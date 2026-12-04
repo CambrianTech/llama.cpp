@@ -293,7 +293,6 @@ template [[host_name("kernel_soft_max_f16")]]   kernel kernel_soft_max_t   kerne
 template [[host_name("kernel_soft_max_f32")]]   kernel kernel_soft_max_t   kernel_soft_max<float>;
 template [[host_name("kernel_soft_max_f16_4")]] kernel kernel_soft_max_4_t kernel_soft_max_4<half4>;
 template [[host_name("kernel_soft_max_f32_4")]] kernel kernel_soft_max_4_t kernel_soft_max_4<float4>;
-<<<<<<< HEAD
 
 
 // CROSS_ENTROPY_LOSS: one threadgroup per row; the row's loss goes to dst[row] (a scratch of
@@ -644,7 +643,5 @@ kernel void kernel_get_rows_back_f32(
         d[c] = acc;
     }
 }
-=======
 template [[host_name("kernel_soft_max_short_f16")]] kernel kernel_soft_max_short_t kernel_soft_max_short<half>;
 template [[host_name("kernel_soft_max_short_f32")]] kernel kernel_soft_max_short_t kernel_soft_max_short<float>;
->>>>>>> upstream/master

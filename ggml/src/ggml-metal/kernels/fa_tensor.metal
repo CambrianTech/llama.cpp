@@ -26,15 +26,11 @@ kernel void kernel_flash_attn_ext_tensor(
         device       char * dst,
         threadgroup  char * shmem [[threadgroup(0)]],
         uint3  tgpig [[threadgroup_position_in_grid]],
-<<<<<<< HEAD
         GGML_VSIMD_ARGS_T(uint)) {
     const ggml_vlane tiisg = GGML_VLANE;
     const ushort sgitg = tiisg.group;
-=======
-        ushort tiisg [[thread_index_in_simdgroup]],
-        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
+
     using T4 = typename value_type_4<T>::type;
->>>>>>> upstream/master
 
     constexpr short NW = N_SIMDWIDTH;
     constexpr short NT = NW*NSG;

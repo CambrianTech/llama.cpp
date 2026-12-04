@@ -45,19 +45,15 @@ kernel void kernel_flash_attn_ext_vec(
         device const char * idx,
         threadgroup  half * shmem_f16 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
-<<<<<<< HEAD
         GGML_VSIMD_ARGS_T(uint)) {
     const ggml_vlane tiisg = GGML_VLANE;
     const ushort sgitg = tiisg.group;
-=======
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+
     using q4_t = typename value_type_4<q_t>::type;
     using k4_t = typename value_type_4<k_t>::type;
     using v4_t = typename value_type_4<v_t>::type;
     using s4_t = typename value_type_4<s_t>::type;
     using o4_t = typename value_type_4<o_t>::type;
->>>>>>> upstream/master
 
     static_assert(DK % 32 == 0, "DK must be divisible by 32");
     static_assert(DV % 32 == 0, "DV must be divisible by 32");

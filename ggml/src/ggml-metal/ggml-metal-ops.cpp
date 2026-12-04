@@ -2886,10 +2886,9 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
-<<<<<<< HEAD
 // The F32/quantized simdgroup matmul encode, over an explicit op (its src[0], src[1] and
 // itself may be synthetic views: OUT_PROD composes it over scratch buffers).
-static void ggml_metal_encode_mul_mm(ggml_metal_op_t ctx, const ggml_tensor * op, bool fp32_staging = false) {
+static void ggml_metal_encode_mul_mm(ggml_metal_op_t ctx, const ggml_tensor * op) {
     ggml_metal_library_t lib = ctx->lib;
     ggml_metal_encoder_t enc = ctx->enc;
 
@@ -2903,8 +2902,7 @@ static void ggml_metal_encode_mul_mm(ggml_metal_op_t ctx, const ggml_tensor * op
     const int16_t r2 = ne12/ne02;
     const int16_t r3 = ne13/ne03;
 
-        auto pipeline = fp32_staging ? ggml_metal_library_get_pipeline_mul_mm_fp32(lib, op)
-                                     : ggml_metal_library_get_pipeline_mul_mm(lib, op);
+        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
 
         ggml_metal_kargs_mul_mm args = {
             /*.ne00 =*/ ne00,
@@ -2940,8 +2938,6 @@ static void ggml_metal_encode_mul_mm(ggml_metal_op_t ctx, const ggml_tensor * op
         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne11 + nr1 - 1) / nr1), ((ne01 + nr0 - 1) / nr0), ne12 * ne13, 32, nsg, 1);
 }
 
-int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
-=======
 // apply the weight scale of a MUL_MAT or MUL_MAT_ID built by ggml_mul_mat_ext / ggml_mul_mat_id_ext
 // the matmul kernels write the unscaled result, so this pass runs after them with a barrier
 static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor * op) {
@@ -2995,7 +2991,6 @@ static void ggml_metal_op_mul_mat_scale(ggml_metal_op_t ctx, const ggml_tensor *
 }
 
 static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
->>>>>>> upstream/master
     ggml_tensor * op = ctx->node(idx);
 
     ggml_metal_library_t lib = ctx->lib;
@@ -3141,12 +3136,7 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
         //    default: break;
         //}
 
-        // GGML_PREC_F32 on an F32 x F32 product is honored with the float-staged kernel (CUDA honors
-        // the same request): the default stages through half, ~1e-3 relative per product, which the
-        // training backward cannot afford (flash attention's tiled backward, continuum 2026-10-11)
-        const bool fp32 = ggml_get_op_params_i32(op, 0) == GGML_PREC_F32 &&
-                          op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
-        ggml_metal_encode_mul_mm(ctx, op, fp32);
+        ggml_metal_encode_mul_mm(ctx, op);
     } else {
         return ggml_metal_op_mul_mat_mv(ctx, idx);
     }
@@ -3482,7 +3472,6 @@ bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
     return (ne01 < 20) && (ne00 % 32 == 0);
 }
 
-<<<<<<< HEAD
 // ref: https://github.com/ggml-org/llama.cpp/pull/27390
 // dequantize the quantized KV cache to F16 before running the F16 flash attention kernels
 // whether the kernel may dequantize this K to F16 at some batch size (a quantized K)
@@ -3498,9 +3487,7 @@ static bool ggml_metal_op_flash_attn_ext_kv_dequantizable(const ggml_tensor * op
             return false;
     }
 }
-=======
 static ggml_type ggml_metal_op_flash_attn_ext_kv_type(const ggml_tensor * op);
->>>>>>> upstream/master
 
 static bool ggml_metal_op_flash_attn_ext_use_kv_f16(const ggml_tensor * op) {
     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
@@ -3649,7 +3636,7 @@ static ggml_type ggml_metal_op_flash_attn_ext_kv_type(const ggml_tensor * op) {
         return type;
     }
 
-    const bool has_rows = op->src[5] != nullptr;
+    const bool has_rows = op->src[GGML_FA_SRC_KV_ROWS] != nullptr;
     const bool rows_gather = has_rows && !ggml_metal_op_flash_attn_ext_use_vec(op);
 
     if (rows_gather) {
@@ -3715,7 +3702,7 @@ size_t ggml_metal_op_flash_attn_ext_extra_pad(const ggml_tensor * op) {
     const bool has_mask = op->src[3] != nullptr;
 
     // the KV strides below must match the ones used by ggml_metal_op_flash_attn_ext
-    const bool has_rows = op->src[5] != nullptr;
+    const bool has_rows = op->src[GGML_FA_SRC_KV_ROWS] != nullptr;
     const bool rows_gather = has_rows && !ggml_metal_op_flash_attn_ext_use_vec(op);
     const bool dequant_kv = ggml_metal_op_flash_attn_ext_dequant_kv(op);
     const ggml_type kv_type = dequant_kv ? GGML_TYPE_F16 : op->src[1]->type;
@@ -3832,7 +3819,6 @@ size_t ggml_metal_op_flash_attn_ext_extra_tmp(const ggml_tensor * op) {
 size_t ggml_metal_op_flash_attn_ext_extra_kv_f16(const ggml_tensor * op) {
     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
 
-<<<<<<< HEAD
     // reserved at every batch size for a quantized K (its use depends on the batch, and a graph
     // must not reallocate between decode and prefill); a K the kernel never dequantizes needs none:
     // the reservation lives as long as the attention's output, and a training graph keeps one per
@@ -3840,9 +3826,6 @@ size_t ggml_metal_op_flash_attn_ext_extra_kv_f16(const ggml_tensor * op) {
     if (!ggml_metal_op_flash_attn_ext_kv_dequantizable(op)) {
         return 0;
     }
-=======
-    // note: always reserve the temp buffer to avoid graph reallocations
->>>>>>> upstream/master
 
     GGML_TENSOR_LOCALS( int32_t, ne2, op->src[2], ne);
 
@@ -4376,7 +4359,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
         // the F32 kernels hold the query as float (kernels/fa_common.metal, QH): twice the halves per
         // element (Continuum: a training graph reads attention through them in full precision)
         const int64_t dv_pad = GGML_PAD(ne20, 64);
-        const int     qh     = !use_kv_f16 && op->src[1]->type == GGML_TYPE_F32 ? 2 : 1;
+        const int     qh     = kv_type == GGML_TYPE_F32 ? 2 : 1;
 
         auto fa_smem = [&](int32_t nsg) -> size_t {
             const size_t smem_half = nqptg*(qh*ne00 + 2*dv_pad + 4*ncpsg) + is_q*(16*32*nsg);

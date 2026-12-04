@@ -795,20 +795,12 @@ static void ggml_backend_metal_device_get_props(ggml_backend_dev_t dev, ggml_bac
     const bool unified = ggml_metal_device_get_props((ggml_metal_device_t) dev->context)->has_unified_memory;
 
     props->caps = {
-<<<<<<< HEAD
-        /* .async                = */ true,
-        /* .host_buffer          = */ false,
-        /* .buffer_from_host_ptr = */ unified,
-        /* .events               = */ true,
-        /* .mmap_support         = */ true,
-=======
         /* .async                 = */ true,
         /* .host_buffer           = */ false,
-        /* .buffer_from_host_ptr  = */ true,
+        /* .buffer_from_host_ptr  = */ unified,
         /* .events                = */ true,
         /* .mmap_support          = */ true,
         /* .fast_async_host_input = */ false,
->>>>>>> upstream/master
     };
 }
 

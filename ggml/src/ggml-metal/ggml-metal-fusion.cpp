@@ -196,7 +196,6 @@ static bool ggml_metal_fusion_check_ssm_conv_silu(
     return true;
 }
 
-<<<<<<< HEAD
 // UNARY + MUL: the unary kernel multiplies its result by the MUL's other operand and writes the MUL's
 // output. one index reads both inputs, so the operand must be laid out exactly like the unary source
 static bool ggml_metal_fusion_check_unary_mul(
@@ -257,11 +256,7 @@ static bool ggml_metal_fusion_check_unary_mul(
     return true;
 }
 
-// ADD x N: each ADD reads the previous ADD as src0, and all addends must share layout
-// (and, in FULL mode, live in the same Metal buffer)
-=======
 // ADD x N: each ADD reads the previous ADD as src0, and all addends must share layout and buffer
->>>>>>> upstream/master
 static bool ggml_metal_fusion_check_add_chain(
         const ggml_metal_fusion       * fusion,
         const ggml_tensor * const     * nodes,

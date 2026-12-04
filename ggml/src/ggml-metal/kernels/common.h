@@ -281,18 +281,6 @@ static inline float e8m0_to_fp32(uint8_t x) {
     return as_type<float>(bits);
 }
 
-<<<<<<< HEAD
-// UE4M3 (unsigned E4M3, bias 7): the scale of one 16-value NVFP4 sub-block. The CPU decoder
-// (ggml_ue4m3_to_fp32) halves it because its e2m1 table is doubled; kvalues_mxfp4_f holds the true
-// e2m1 values, so this returns the undoubled scale and the products match the CPU exactly.
-static inline float ue4m3_to_fp32(uint8_t x) {
-    if (x == 0 || x == 0x7F) {
-        return 0.0f;
-    }
-    const int e = (x >> 3) & 0xF;
-    const int m = x & 0x7;
-    return e == 0 ? ldexp((float) m, -9) : ldexp(1.0f + (float) m / 8.0f, e - 7);
-=======
 // UE4M3: unsigned, 4 exponent bits with bias 7, 3 mantissa bits - the NVFP4 sub-block scale
 static inline float ue4m3_to_fp32(uint8_t x) {
     if (x == 0x7F) {
@@ -303,7 +291,6 @@ static inline float ue4m3_to_fp32(uint8_t x) {
     const int m = x & 0x7;
 
     return e == 0 ? m*(1.0f/512.0f) : as_type<float>((uint32_t) (((e + 120) << 23) | (m << 20)));
->>>>>>> upstream/master
 }
 
 static inline float dot(float x, float y) {

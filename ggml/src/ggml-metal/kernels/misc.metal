@@ -470,17 +470,12 @@ kernel void kernel_count_equal(
         threadgroup int32_t * shmem_i32 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort3 tpitg[[thread_position_in_threadgroup]],
-<<<<<<< HEAD
         ushort3   ntg[[threads_per_threadgroup]],
         GGML_VSIMD_ARGS_T(uint)) {
     const ggml_vlane tiisg = GGML_VLANE;
     const ushort sgitg = tiisg.group;
-=======
-        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-        ushort  tiisg[[thread_index_in_simdgroup]],
-        ushort3   ntg[[threads_per_threadgroup]]) {
+
     using T4 = typename value_type_4<T>::type;
->>>>>>> upstream/master
 
     const short NSG = FC_count_equal_nsg;
 

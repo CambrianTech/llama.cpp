@@ -953,52 +953,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext(ggml_
     return res;
 }
 
-// F32 x F32 with FLOAT staging (kernel_mul_mm_f32_f32_fp32), for training's internal products:
-// a gradient overflows half's range where an activation does not. With the tensor API it is the
-// tensor kernel with float staging and relaxed precision off; its tiles and memory are the tensor
-// kernel's.
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_fp32(ggml_metal_library_t lib, const ggml_tensor * op) {
-    GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32);
-    const bool has_tensor = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->has_tensor;
-    constexpr int NRA = SZ_SIMDGROUP * N_MM_BLOCK_Y * N_MM_SIMD_GROUP_Y;
-    constexpr int NRB = SZ_SIMDGROUP * N_MM_BLOCK_X * N_MM_SIMD_GROUP_X;
-    char name[256];
-    const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
-    const bool bc_out = has_tensor
-        ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
-        : (op->ne[0] % 64  != 0 || op->ne[1] % 32  != 0);
-    GGML_ASSERT(op->src[1]->ne[2] <= INT16_MAX && op->src[1]->ne[3] <= INT16_MAX);
-    const int16_t ne12 = (int16_t) op->src[1]->ne[2];
-    const int16_t ne13 = (int16_t) op->src[1]->ne[3];
-    const int16_t r2   = (int16_t) (ne12 / op->src[0]->ne[2]);
-    const int16_t r3   = (int16_t) (ne13 / op->src[0]->ne[3]);
-    const char * base = "kernel_mul_mm_f32_f32_fp32";
-    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d", base, bc_inp, bc_out, ne12, ne13, r2, r3);
-    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-    if (!res.pipeline) {
-        ggml_metal_cv_t cv = ggml_metal_cv_init();
-        ggml_metal_cv_set_bool(cv, bc_inp, FC_MUL_MM + 0);
-        ggml_metal_cv_set_bool(cv, bc_out, FC_MUL_MM + 1);
-        ggml_metal_cv_set_int16(cv, ne12,  FC_MUL_MM + 2);
-        ggml_metal_cv_set_int16(cv, ne13,  FC_MUL_MM + 3);
-        ggml_metal_cv_set_int16(cv, r2,    FC_MUL_MM + 4);
-        ggml_metal_cv_set_int16(cv, r3,    FC_MUL_MM + 5);
-        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
-        ggml_metal_cv_free(cv);
-    }
-    if (has_tensor) {
-        res.nr0  = NRA;
-        res.nr1  = NRB;
-        res.smem = NRA * N_MM_NK_TOTAL * sizeof(float); // the A tile, staged as float
-    } else {
-        res.nr0  = 64;
-        res.nr1  = 32;
-        res.smem = 64*32*sizeof(float) + 32*32*sizeof(float); // sa + sb; the bc_out tile (8192) fits
-    }
-    res.nsg  = N_MM_SIMD_GROUP_X * N_MM_SIMD_GROUP_Y;
-    return res;
-}
-
 // threadgroups needed to fill the GPU
 // TODO: dedup
 static constexpr int64_t GGML_METAL_MIN_THREADGROUPS = 128;
@@ -1127,6 +1081,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma(ggml_
     return res;
 }
 
+// A matmul stages its operands as float (the _prec_f32 kernels, 12288 bytes of threadgroup memory,
+// never the tensor API) when src1 is F32 and either its source precision asks for F32 or, on an
+// F32 x F32 product, its accumulator does: the training backward sets the accumulator precision
+// (ggml_fa_back_mm), and a gradient passes half's range where an activation does not (Qwen3.5 0.8B
+// LoRA backward, 2026-10-06: |grad| 131273; the half-staged product also cost ~1e-3 relative).
+static bool ggml_metal_mul_mm_prec_f32(const ggml_tensor * op) {
+    const ggml_type tsrc0 = op->src[0]->type;
+    const ggml_type tsrc1 = op->src[1]->type;
+    if (tsrc1 != GGML_TYPE_F32) {
+        return false;
+    }
+    return ggml_prec_get_src(op, 1) == GGML_PREC_F32 ||
+          (tsrc0 == GGML_TYPE_F32 && ggml_prec_get_acc(op) == GGML_PREC_F32);
+}
+
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_metal_library_t lib, const ggml_tensor * op) {
     char base[256];
     char name[256];
@@ -1147,7 +1116,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
         ggml_prec_get_src(op, 1) == GGML_PREC_BF16 && tsrc1 == GGML_TYPE_F32 &&
         (has_tensor ? tsrc0 == GGML_TYPE_F32 : tsrc0 != GGML_TYPE_BF16);
 
-    const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
+    const bool prec_f32 = ggml_metal_mul_mm_prec_f32(op);
 
     const bool bc_out = has_tensor
         ? (op->ne[0] % NRA != 0 || op->ne[1] % NRB != 0)
@@ -1321,10 +1290,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
             {
                 nsg = N_SG_NVFP4;
                 nr0 = N_R0_NVFP4;
-<<<<<<< HEAD
-                smem = 32*sizeof(float);
-=======
->>>>>>> upstream/master
             } break;
         case GGML_TYPE_Q2_K:
             {
@@ -1533,7 +1498,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
         ggml_prec_get_src(op, 1) == GGML_PREC_BF16 && tsrc1 == GGML_TYPE_F32 &&
         tsrc0 != GGML_TYPE_BF16 && tsrc0 != GGML_TYPE_MXFP4 && tsrc0 != GGML_TYPE_NVFP4;
 
-    const bool prec_f32 = ggml_prec_get_src(op, 1) == GGML_PREC_F32 && tsrc1 == GGML_TYPE_F32;
+    const bool prec_f32 = ggml_metal_mul_mm_prec_f32(op);
 
     const bool bc_inp = op->src[0]->ne[0] % 32 != 0;
 
@@ -1637,10 +1602,6 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
             {
                 nsg = N_SG_NVFP4;
                 nr0 = N_R0_NVFP4;
-<<<<<<< HEAD
-                smem = 32*sizeof(float);
-=======
->>>>>>> upstream/master
             } break;
         case GGML_TYPE_Q2_K:
             {
