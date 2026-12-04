@@ -15,6 +15,28 @@ cmake --build build -j
 build/bin/llama-server -m model.gguf -ngl 99
 ```
 
+## What it proves so far
+
+**+14.7% decode speed on an M5 Max, measured: 71.3 to 81.8 tokens/s**, single stream, Qwen3.6-35B-A3B Q4_K_M,
+three paired rounds on a quiet machine, 2026-12-04. Two changes account for it, and they stack:
+
+| | tokens/s | gain |
+|---|---|---|
+| llama.cpp as it is | 71.3 | |
+| two-pass output head | 74.4 | +4.3% |
+| projection weights at 6 bits | 78.2 | +9.6% |
+| both | 81.8 | **+14.7%** |
+
+Quality of both together against the unmodified model: perplexity x1.010, same top token 94.0%, KL divergence
+0.020. The two-pass head alone leaves greedy output byte-identical.
+
+What that shows: a decode step on Apple silicon is bound by the bytes of weights the GPU reads per token, not by
+arithmetic, so the gains come from reading fewer bytes where the model does not need them. Both changes are
+switches on a stock model file, and each was found with the per-kernel timing mode below, which works on any
+model. Beyond single-stream speed, the fork keeps many minds on one copy of the weights, switches between them
+without recomputing their contexts, and brings every context back after a restart; those sections follow, and
+their own measured tables are owed.
+
 ## Decode speed on Apple silicon
 
 Measured on one machine and one model, priced one change at a time. A row counts only when it is faster in paired
@@ -24,13 +46,13 @@ M5 Max (64 GB), Qwen3.6-35B-A3B Q4_K_M, all layers on Metal, single stream. Base
 
 | Change | Speed | Quality against the exact output | State |
 |---|---|---|---|
-| Output head in two passes: a 2-bit copy of the head ranks the vocabulary, the exact rows re-score the top 4,096 | +4.0% (70.6 to 73.5 tokens/s) | greedy text byte-identical over 513 tokens; KL divergence 0.0021; same top token 99.95% | #181 |
-| Projection weights at 6 bits instead of 8 (a `llama-quantize` recipe, no code) | +7.9% (72.1 to 77.9 tokens/s) | KL divergence 0.0126; perplexity x1.0007; same top token 94.0% | recipe in #178 |
+| Output head in two passes: a 2-bit copy of the head ranks the vocabulary, the exact rows re-score the top 1,024 | +4.3% (71.3 to 74.4 tokens/s) | greedy text byte-identical over 513 tokens; KL divergence 0.0074; same top token 99.95% | #181 |
+| Projection weights at 6 bits instead of 8 (a `llama-quantize` recipe, no code) | +9.6% (71.3 to 78.2 tokens/s) | KL divergence 0.0126; perplexity x1.0007; same top token 94.0% | recipe in #178 |
 | Repetition penalty visits the penalized tokens, not the whole vocabulary (CPU, every backend) | 421 to 38 us per token at 262k tokens of vocabulary | identical logits, asserted token by token | #180 |
 | Activation and multiply fused into one Metal kernel | 1,464 to 1,394 kernels per token; tokens/s gain inside the noise so far | all 20,498 Metal backend tests pass | #179 |
 
-The two speed rows act on different weights and have not yet been run together; the combined number goes here
-when it has been.
+Re-scoring the top 4,096 instead of 1,024 brings the head under the rounding yardstick below (KL divergence 0.0021)
+for about one point less speed.
 
 A yardstick for the quality column: on this model, any change to the last bit of arithmetic (turning off
 upstream's own kernel fusions, for example) moves the output by a KL divergence of 0.0024. Anything at or under
