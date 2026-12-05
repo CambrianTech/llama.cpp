@@ -750,17 +750,6 @@ static int server_run_instance(common_params & params, server_role & role, commo
         return 1;
     }
 
-<<<<<<< HEAD
-    // Continuum fork: publish the same load snapshot to /health and, when managed, the router
-    ctx_server.set_state_callback([&](server_state state, json payload) {
-        if (state == SERVER_STATE_LOADING) {
-            ctx_http.note_loading_progress(payload);
-        }
-        if (role.is_managed_by_router()) {
-            role.notify_to_router(server_state_to_str(state), payload);
-        }
-    });
-=======
     // -hf / docker: download if needed and resolve the local path. a child resolves what the router downloaded
     if (opts.resolve_model) {
         json progress = json::object(); // url -> {done, total}, the same shape as the router sends
@@ -789,10 +778,12 @@ static int server_run_instance(common_params & params, server_role & role, commo
             return 1;
         }
     }
->>>>>>> upstream/master
 
     // setup communication child --> router, or to the SSE clients
     ctx_server.set_state_callback([&](server_state state, json payload) {
+        if (state == SERVER_STATE_LOADING) {
+            ctx_http.note_loading_progress(payload); // Continuum fork: /health carries the same load snapshot
+        }
         if (managed) {
             role.notify_to_router(server_state_to_str(state), payload);
             return;

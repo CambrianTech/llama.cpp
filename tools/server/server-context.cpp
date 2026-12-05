@@ -31,11 +31,8 @@
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
-<<<<<<< HEAD
 #include "gguf.h"
-=======
 #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
->>>>>>> upstream/master
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -6083,12 +6080,21 @@ void server_context::set_video_decoder(const mtmd_helper_video_decoder * decoder
 // server_routes
 //
 
-// The tokens a parsed request is served as: a chat request with a projector loaded goes through
-// mtmd (its media markers and files), everything else through tokenize_input_prompts. One place, so
-// what /learn checks a slot against is what serving put there by construction (Continuum fork).
+// The tokens a parsed request is served as: with a projector loaded, a request whose chat template
+// rendered it replaces only the template's media markers by files, another chat request goes through
+// mtmd with its raw prompt, everything else through tokenize_input_prompts. One place, so what /learn
+// checks a slot against is what serving put there by construction (Continuum fork). `chat_session` is
+// the request's rendered chat, or null for a caller that has none (/learn refuses media).
 static std::vector<server_tokens> serving_prompt_tokens(const llama_vocab * vocab, mtmd_context * mctx, const json & prompt,
                                                         const std::vector<raw_buffer> & files, bool chat,
-                                                        const mtmd_helper_init_opt & init_opt) {
+                                                        const mtmd_helper_init_opt & init_opt,
+                                                        const common_chat_session * chat_session) {
+    if (mctx != nullptr && chat_session != nullptr && chat_session->has_template()) {
+        // chat path, only the media markers from the chat template are replaced by files
+        std::vector<server_tokens> out;
+        out.push_back(process_mtmd_chat_prompt(mctx, *chat_session, files, init_opt));
+        return out;
+    }
     if (chat && mctx != nullptr) {
         // This is the case used by OAI compatible chat path with MTMD. TODO It can be moved to the path below.
         std::vector<server_tokens> out;
@@ -6140,23 +6146,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         }
 
         // process prompt
-<<<<<<< HEAD
         std::vector<server_tokens> inputs = serving_prompt_tokens(ctx_server.vocab, ctx_server.mctx, prompt, files,
-                                                                  res_type != TASK_RESPONSE_TYPE_NONE, ctx_server.init_opt);
-=======
-        std::vector<server_tokens> inputs;
-
-        if (ctx_server.mctx != nullptr && chat_session.has_template()) {
-            // chat path, only the media markers from the chat template are replaced by files
-            inputs.push_back(process_mtmd_chat_prompt(ctx_server.mctx, chat_session, files, ctx_server.init_opt));
-        } else if (res_type != TASK_RESPONSE_TYPE_NONE && ctx_server.mctx != nullptr) {
-            // OAI compatible path with MTMD and a raw prompt string. TODO It can be moved to the path below.
-            inputs.push_back(process_mtmd_prompt(ctx_server.mctx, prompt.get<std::string>(), files, ctx_server.init_opt));
-        } else {
-            // Everything else, including multimodal completions.
-            inputs = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
-        }
->>>>>>> upstream/master
+                                                                  res_type != TASK_RESPONSE_TYPE_NONE, ctx_server.init_opt, &chat_session);
 
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
@@ -7033,6 +7024,7 @@ void server_routes::init_routes() {
             meta->chat_params,
             files,
             session,
+            server_chat_render::serving,
             /* allow_media_marker_parts */ true);
         return handle_completions_impl(
             req,
@@ -7794,7 +7786,7 @@ void server_routes::init_routes() {
         if (!files.empty()) {
             throw std::invalid_argument("a conversation with media cannot be learned yet: only text prompts");
         }
-        example.prompt   = serving_prompt_tokens(ctx_server.vocab, ctx_server.mctx, parsed.at("prompt"), files, true, ctx_server.init_opt)[0].get_text_tokens();
+        example.prompt   = serving_prompt_tokens(ctx_server.vocab, ctx_server.mctx, parsed.at("prompt"), files, true, ctx_server.init_opt, nullptr)[0].get_text_tokens();
         example.n_prefix = (int32_t) example.prompt.size();
         // Reuse the trainer's template-derived spans. Only this final assistant turn is
         // labelled; tool syntax, reasoning and end markers come from the served template.

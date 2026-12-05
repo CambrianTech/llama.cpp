@@ -1691,11 +1691,8 @@ json oaicompat_chat_params_parse(
     const server_chat_params & opt,
     std::vector<raw_buffer> & out_files,
     common_chat_session & out_session,
-<<<<<<< HEAD
-    server_chat_render render)
-=======
+    server_chat_render render,
     bool allow_media_marker_parts)
->>>>>>> upstream/master
 {
     json llama_params;
 
@@ -1799,12 +1796,8 @@ json oaicompat_chat_params_parse(
     common_chat_templates_inputs inputs;
     inputs.messages               = common_chat_msgs_parse_oaicompat(messages);
     inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
-<<<<<<< HEAD
     inputs.tail_tools             = common_chat_tools_parse_oaicompat(tail_tools);
-    inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice);
-=======
     inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
->>>>>>> upstream/master
     inputs.json_schema            = json_schema.is_null() ? "" : json_schema.dump();
     inputs.grammar                = grammar;
     inputs.use_jinja              = opt.use_jinja;

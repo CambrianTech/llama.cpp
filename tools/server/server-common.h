@@ -433,8 +433,8 @@ json oaicompat_chat_params_parse(
     const server_chat_params & opt,
     std::vector<raw_buffer> & out_files,
     common_chat_session & out_session,
-<<<<<<< HEAD
-    server_chat_render render = server_chat_render::serving); // Continuum fork: render
+    server_chat_render render = server_chat_render::serving, // Continuum fork: render
+    bool allow_media_marker_parts = false); // only for messages built by the server, never from the request
 
 // Continuum fork: the form our learning paths use (no vocab, no session out).
 json oaicompat_chat_params_parse(
@@ -452,9 +452,6 @@ json oaicompat_chat_params_parse(
 // with the messages one to one (a template this rule does not describe).
 int32_t view_end_position(const json & messages, int64_t n_view, const common_chat_msg_delimiters & delims,
                           const common_chat_msg_spans & spans, size_t n_tokens, std::string & refusal);
-=======
-    bool allow_media_marker_parts = false); // only for messages built by the server, never from the request
->>>>>>> upstream/master
 
 // used by /embeddings endpoint, content has the same format as a chat message content array
 server_tokens tokenize_oai_content_array(
