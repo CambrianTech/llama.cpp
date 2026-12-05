@@ -4558,11 +4558,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_VIEW:
         case GGML_OP_PERMUTE:
         case GGML_OP_TRANSPOSE:
-<<<<<<< HEAD
-        case GGML_OP_ADD_ID:
-            return true;
-=======
->>>>>>> upstream/master
         case GGML_OP_SQR:
         case GGML_OP_SQRT:
         case GGML_OP_SIN:
@@ -4696,8 +4691,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_RWKV_WKV6:
         case GGML_OP_GATED_LINEAR_ATTN:
         case GGML_OP_RWKV_WKV7:
-        case GGML_OP_CROSS_ENTROPY_LOSS:
-        case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
         case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:
             // the kernels read every input as F32
@@ -4722,20 +4715,15 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 op->src[2]->type == GGML_TYPE_F32 && (op->src[3] == nullptr || op->src[3]->type == GGML_TYPE_F32) &&
                 op->type == GGML_TYPE_F32;
         case GGML_OP_FLASH_ATTN_EXT:
-<<<<<<< HEAD
-            return ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
+            // Q is read as F32 (a BF16 Q is not supported yet)
+            return op->src[0]->type == GGML_TYPE_F32 && ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
         case GGML_OP_FLASH_ATTN_BACK:
             return ggml_cuda_flash_attn_back_supported(op);
+        // Continuum fork: index labels (I32) beside per-row weights, outside upstream's all-F32 training group
         case GGML_OP_CROSS_ENTROPY_LOSS:
             return op->src[2] == nullptr || op->src[1]->type == GGML_TYPE_I32;
         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
             return op->src[3] == nullptr || op->src[2]->type == GGML_TYPE_I32;
-        case GGML_OP_OPT_STEP_ADAMW:
-        case GGML_OP_OPT_STEP_SGD:
-=======
-            // Q is read as F32 (a BF16 Q is not supported yet)
-            return op->src[0]->type == GGML_TYPE_F32 && ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
->>>>>>> upstream/master
         case GGML_OP_FILL:
         case GGML_OP_CUMSUM:
         case GGML_OP_TRI:

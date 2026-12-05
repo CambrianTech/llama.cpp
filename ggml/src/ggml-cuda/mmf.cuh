@@ -294,17 +294,13 @@ static __global__ void mul_mat_f_ids(
     const int sample_x    = sample_dst / sample_ratio;
     const int sample_y    = sample_dst;
 
-<<<<<<< HEAD
     // Continuum fork [MOE-GATHER #23]: expert base from the pointer table when present
-    x   += int64_t(sample_x)  *stride_sample_x   + row0*stride_row;
+    x   += int64_t(sample_x)  *stride_sample_x   + int64_t(row0)*stride_row;
     if (expert_ptrs != nullptr) {
         x = (const T *) ((const char *) x + expert_ptrs[channel_x]);
     } else {
         x += int64_t(channel_x)*stride_channel_x;
     }
-=======
-    x   += int64_t(sample_x)  *stride_sample_x   + int64_t(channel_x)  *stride_channel_x  + int64_t(row0)*stride_row;
->>>>>>> upstream/master
     y   += int64_t(sample_y)  *stride_sample_y;
     dst += int64_t(sample_dst)*stride_sample_dst;
 

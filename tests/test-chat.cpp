@@ -9666,7 +9666,7 @@ static void test_tail_tools() {
             assert_equals(true, calls_python(t.get(), l, fam.call));
             assert_equals(false, calls_python(t.get(), h, fam.call));
 
-            test_peg_parser(t.get(), [&](peg_test_case & tc) {
+            test_peg_parser(t.get(), {}, [&](peg_test_case & tc) {
                 tc.params = l;
                 tc.input  = fam.call;
                 tc.expect = message_with_tool_calls("python", R"J({"code": "print(1)"})J");

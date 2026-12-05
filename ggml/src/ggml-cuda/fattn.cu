@@ -269,14 +269,10 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const int cc, const ggml_
     const ggml_tensor * K       = dst->src[1];
     const ggml_tensor * V       = dst->src[2];
     const ggml_tensor * mask    = dst->src[3];
-    const ggml_tensor * kv_rows = dst->src[5];
+    const ggml_tensor * kv_rows = dst->src[GGML_FA_SRC_KV_ROWS];
 
     // with kv_rows the kernel iterates over the mask columns
-<<<<<<< HEAD
-    const int64_t n_kv = dst->src[GGML_FA_SRC_KV_ROWS] ? dst->src[GGML_FA_SRC_KV_ROWS]->ne[0] : K->ne[1];
-=======
     const int64_t n_kv = kv_rows ? kv_rows->ne[0] : K->ne[1];
->>>>>>> upstream/master
 
     float max_bias = 0.0f;
     memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
