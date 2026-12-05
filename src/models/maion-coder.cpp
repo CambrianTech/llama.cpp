@@ -139,7 +139,7 @@ llama_model_maion_coder::graph::graph(const llm_graph_params & params) : llm_gra
     ggml_tensor * cur = build_norm(inpL, model.output_norm, NULL, LLM_NORM_RMS, -1);
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     cb(cur, "result_output", -1);
     res->t_logits = cur;
 }

@@ -1810,6 +1810,7 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     mctx             (params.mctx),
     cross            (params.cross),
     moe_cache        (params.moe_cache),
+    lm_head_coarse   (params.lm_head_coarse),
     shadow           (params.shadow), // Continuum
     n_shadow_rows    (params.n_shadow_rows),
     seq_groups       (params.seq_groups), // Continuum
@@ -1919,6 +1920,58 @@ ggml_tensor * llm_graph_context::get_input_scale(const ggml_tensor * w) const {
         s = llama_get_model(cparams.ctx_other)->w_scales.get_input(w);
     }
     return s;
+}
+
+ggml_tensor * llm_graph_context::build_lm_head(ggml_tensor * cur) const {
+    const uint32_t K = cparams.n_lm_head_candidates;
+    // the exact head when the two-pass head is off, and for a graph with no output rows (the scheduler's reserve
+    // builds one): there is nothing to rank, and a zero-row set_rows is undefined. A head with a weight scale, an
+    // input scale or a Hadamard fold never reaches here with a coarse copy: llama_lm_head_coarse refuses it.
+    // Two passes only when they read fewer weight bytes than the exact head: the coarse copy plus K exact rows
+    // per output token. A long batch (prefill, the scheduler's reserve of n_ubatch outputs) takes the exact head,
+    // so its gathered f32 rows never size the compute buffer: measured on the M5 (Fable, 2026-12-04 20:28Z), the
+    // buffer was 505 MiB at K=0, 4,601 MiB at K=1024 and 16,897 MiB at K=4096 (OOM on the live node) before this
+    // rule, 505 MiB at every K after it, speed and greedy output unchanged
+    const int64_t n_out = cur->ne[1];
+    const size_t  exact_bytes    = ggml_nbytes(model.output);
+    const size_t  two_pass_bytes = lm_head_coarse == nullptr ? exact_bytes :
+        ggml_nbytes(lm_head_coarse) + (size_t) K * n_out * model.output->nb[1];
+    if (K == 0 || lm_head_coarse == nullptr || n_out == 0 || two_pass_bytes >= exact_bytes) {
+        return build_lora_mm(model.output, cur);
+    }
+    // a LoRA on the head is refused when adapters attach (llama_set_adapters_lora); the coarse copy carries no delta
+    for (const auto & lora : *loras) {
+        GGML_ASSERT(lora.first->get_weight(model.output) == nullptr && "two-pass LM head with a LoRA on the output head");
+    }
+
+    const int64_t n_embd   = cur->ne[0];
+    const int64_t n_tokens = cur->ne[1];
+    const int64_t n_vocab  = model.output->ne[1];
+
+    // 1. coarse logits over the whole vocabulary, from the low-bit copy
+    ggml_tensor * coarse = ggml_mul_mat(ctx0, lm_head_coarse, cur); // [n_vocab, n_tokens]
+    cb(coarse, "lm_head_coarse", -1);
+
+    // 2. the candidates: top_k returns a strided view of its argsort; at decode (one token) the K ids are already
+    //    consecutive and a 1-D view reads them in place, so no copy and no op lands between the matmuls
+    ggml_tensor * ids = ggml_top_k(ctx0, coarse, (int) K); // [K, n_tokens]
+    ggml_tensor * ids_flat = n_tokens == 1 ?
+        ggml_view_1d(ctx0, ids, K, 0) :
+        ggml_reshape_1d(ctx0, ggml_cont(ctx0, ids), K*n_tokens);
+    cb(ids_flat, "lm_head_ids", -1);
+
+    // 3. exact logits for the candidates: their rows of the exact head, dotted with the hidden state
+    ggml_tensor * rows = ggml_get_rows(ctx0, model.output, ids_flat); // [n_embd, K*n_tokens]
+    rows = ggml_reshape_3d(ctx0, rows, n_embd, K, n_tokens);
+    ggml_tensor * exact = ggml_mul_mat(ctx0, rows, ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens)); // [K, 1, n_tokens]
+    cb(exact, "lm_head_exact", -1);
+
+    // 4. the exact logits replace the coarse ones at the candidates; the sampler sees one dense vector
+    ggml_tensor * logits = ggml_set_rows(ctx0,
+            ggml_reshape_3d(ctx0, coarse, 1, n_vocab, n_tokens),
+            ggml_reshape_3d(ctx0, exact,  1, K,       n_tokens),
+            n_tokens == 1 ? ids_flat : ggml_reshape_2d(ctx0, ids_flat, K, n_tokens));
+    return ggml_reshape_2d(ctx0, logits, n_vocab, n_tokens);
 }
 
 ggml_tensor * llm_graph_context::build_lora_mm(

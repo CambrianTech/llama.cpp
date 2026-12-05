@@ -189,7 +189,7 @@ llama_model_granite_hybrid::graph::graph(const llm_graph_params & params) :
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     // For Granite architectures - scale logits
     if (hparams.f_logit_scale) {

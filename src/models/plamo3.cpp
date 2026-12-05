@@ -170,7 +170,7 @@ llama_model_plamo3::graph<iswa>::graph(const llm_graph_params & params) :
     cur = build_norm(cur, model.output_norm, NULL, LLM_NORM_RMS, -1);
     res->t_embd = cur;
 
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
     res->t_logits = cur;
 }
 

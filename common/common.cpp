@@ -1787,6 +1787,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+    cparams.n_lm_head_candidates = params.n_lm_head_candidates;
+    cparams.lm_head_coarse_type  = params.lm_head_coarse_type;
 
     return cparams;
 }

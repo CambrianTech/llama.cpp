@@ -196,7 +196,7 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
     res->t_embd = cur;
 
     // lm_head
-    cur = build_lora_mm(model.output, cur);
+    cur = build_lm_head(cur);
 
     // For Granite architectures - scale logits
     cur = ggml_scale(ctx0, cur, 1.0f / hparams.f_logit_scale);
