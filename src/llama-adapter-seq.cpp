@@ -189,7 +189,8 @@ uint32_t llama_context::seq_adapters_max_nodes() const {
     // undefined); an adapter freed since it was named is skipped (decode refuses it), never read.
     uint32_t nodes = 0;
     std::vector<const llama_adapter_set *> counted;
-    for (const auto & [seq, set] : seq_adapters.by_seq) {
+    for (const auto & by_seq : seq_adapters.by_seq) {
+        const llama_adapter_set & set = by_seq.second;
         if (std::any_of(counted.begin(), counted.end(), [&](const llama_adapter_set * other) { return *other == set; })) {
             continue;
         }
@@ -249,7 +250,7 @@ const llama_adapter_seq_rows & llm_graph_context::seq_rows_of(const llama_adapte
     if (rows == (int64_t) n_outputs) {
         return group.outputs;
     }
-    GGML_ABORT("an adapter target holds %lld rows: neither the ubatch's %u tokens nor its %u outputs", (long long) rows, n_tokens, n_outputs);
+    GGML_ABORT("an adapter target holds %lld rows: neither the ubatch's %lld tokens nor its %lld outputs", (long long) rows, (long long) n_tokens, (long long) n_outputs);
 }
 
 // one delta per adapter of each group that wears one, on that group's rows of `res`, which holds `rows` rows along

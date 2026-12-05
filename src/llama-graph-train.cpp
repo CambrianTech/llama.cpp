@@ -47,10 +47,10 @@ void llm_graph_input_training_rows::set_input(const llama_ubatch * ubatch) {
     }
 }
 
-bool llm_graph_context::uses_flash_attn(ggml_tensor * kq_b, ggml_tensor * sinks, ggml_tensor * v_mla) const {
+bool llm_graph_context::uses_flash_attn(ggml_tensor * bias, ggml_tensor * bias_idxs, ggml_tensor * sinks, ggml_tensor * v_mla) const {
     const bool fa_back_ok = !cparams.training ||
-        (hparams.f_max_alibi_bias == 0.0f && !hparams.attn_soft_cap && sinks == nullptr && v_mla == nullptr);
-    return cparams.flash_attn && kq_b == nullptr && fa_back_ok;
+        (hparams.f_max_alibi_bias == 0.0f && !hparams.attn_soft_cap && bias == nullptr && sinks == nullptr && v_mla == nullptr);
+    return cparams.flash_attn && (bias == nullptr || bias_idxs != nullptr) && fa_back_ok; // upstream: a bias needs its indices
 }
 
 ggml_tensor * llm_graph_context::build_inp_train_rows() const {
@@ -213,7 +213,7 @@ bool llm_graph_context::build_attn_train(
     if (!cparams.training) {
         return false;
     }
-    if (cparams.walk_active && uses_flash_attn(kq_b, sinks, v_mla)) {
+    if (cparams.walk_active && uses_flash_attn(kq_b, nullptr, sinks, v_mla)) {
         // THE TRAINING GRAPH IS THE SERVING GRAPH. This chunk writes its K/V into the cache
         // exactly as serving does (SET_ROWS, the cache's own type) and attention reads the
         // cache in place: no copy of the context, at any window. The walk decoded the run
