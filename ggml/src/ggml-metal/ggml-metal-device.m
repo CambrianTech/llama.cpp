@@ -13,6 +13,8 @@
 #include <Metal/Metal.h>
 
 #include <stdatomic.h>
+#include <pthread.h>
+#include <time.h>
 
 #ifndef TARGET_OS_VISION
 #define TARGET_OS_VISION 0
@@ -1177,28 +1179,153 @@ static bool ggml_metal_has_tensor(id<MTLDevice> device) {
 // Every physical GPU, the system default first, so MTL0 stays the device it always was; the others
 // follow in the order Metal lists them (an integrated GPU beside a discrete one, an eGPU). Listing
 // them reads their properties only: nothing is created on a GPU until it is used.
-static NSArray<id<MTLDevice>> * ggml_metal_devices_phys(void) {
-    static NSArray<id<MTLDevice>> * res = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableArray<id<MTLDevice>> * all = [NSMutableArray array];
+// The physical GPUs that ANSWERED. A worker thread enumerates them and creates each one's command queue, and the
+// registration takes what has answered when the bound runs out. A discrete GPU asleep under automatic graphics
+// switching, or wedged, hangs MTLCopyAllDevices or newCommandQueue inside its driver, uninterruptibly (IntelMac,
+// Radeon Pro 560X, 2026-12-05: the core sat 13 min in newCommandQueue with every mind waiting; a probe sat past
+// 120 s in MTLCopyAllDevices). Such a device must never hold the process: the worker is abandoned at the bound,
+// the engine runs on the devices that answered, and the log names the one that did not (its "creating its
+// command queue" line is the last without an "answered").
+struct ggml_metal_phys_answer {
+    NSLock * lock;
+    // one slot per enumerated device, in enumeration order (the system default first), filled as each answers
+    int n;
+    id<MTLDevice>       devices[GGML_METAL_MAX_DEVICES];
+    id<MTLCommandQueue> queues [GGML_METAL_MAX_DEVICES];
+    double              open_ms[GGML_METAL_MAX_DEVICES];
+    atomic_int pending;
+    dispatch_semaphore_t done;
+};
+
+struct ggml_metal_phys_open {
+    struct ggml_metal_phys_answer * a;
+    int slot;
+};
+
+static double ggml_metal_now_ms(void) {
+    return (double) clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e6;
+}
+
+// one thread per device: a device that hangs in newCommandQueue holds only its own thread
+static void * ggml_metal_phys_open_one(void * p) {
+    struct ggml_metal_phys_open * o = p;
+    struct ggml_metal_phys_answer * a = o->a;
+    id<MTLDevice> dev = a->devices[o->slot];
+    GGML_LOG_INFO("%s: %s: creating its command queue\n", __func__, dev.name.UTF8String);
+    const double t0 = ggml_metal_now_ms();
+    id<MTLCommandQueue> queue = [dev newCommandQueue];
+    const double ms = ggml_metal_now_ms() - t0;
+    if (queue == nil) {
+        GGML_LOG_ERROR("%s: %s: no command queue\n", __func__, dev.name.UTF8String);
+    }
+    [a->lock lock];
+    a->queues [o->slot] = queue; // +1 from newCommandQueue, owned by the answer
+    a->open_ms[o->slot] = ms;
+    [a->lock unlock];
+    free(o);
+    if (atomic_fetch_sub(&a->pending, 1) == 1) {
+        dispatch_semaphore_signal(a->done);
+    }
+    return NULL;
+}
+
+static void * ggml_metal_phys_worker(void * p) {
+    struct ggml_metal_phys_answer * a = p;
+    @autoreleasepool {
+        // the system default first, so device 0 keeps its meaning
         id<MTLDevice> def = MTLCreateSystemDefaultDevice();
         if (def) {
-            [all addObject:def];
+            a->devices[a->n++] = def; // +1, owned by the answer
         }
 #if TARGET_OS_OSX
         NSArray<id<MTLDevice>> * listed = MTLCopyAllDevices();
         for (id<MTLDevice> candidate in listed) {
-            if (def == nil || candidate.registryID != def.registryID) {
-                [all addObject:candidate];
+            if (a->n < GGML_METAL_MAX_DEVICES && (def == nil || candidate.registryID != def.registryID)) {
+                a->devices[a->n++] = [candidate retain];
             }
         }
         [listed release];
 #endif
-        [def release];
-        res = [all copy];
+    }
+    if (a->n == 0) {
+        dispatch_semaphore_signal(a->done);
+        return NULL;
+    }
+    atomic_store(&a->pending, a->n);
+    for (int slot = 0; slot < a->n; ++slot) {
+        struct ggml_metal_phys_open * o = calloc(1, sizeof(*o));
+        o->a = a;
+        o->slot = slot;
+        pthread_t th;
+        if (pthread_create(&th, NULL, ggml_metal_phys_open_one, o) == 0) {
+            pthread_detach(th);
+        } else {
+            GGML_LOG_ERROR("%s: cannot start the queue thread for %s\n", __func__, a->devices[slot].name.UTF8String);
+            free(o);
+            if (atomic_fetch_sub(&a->pending, 1) == 1) {
+                dispatch_semaphore_signal(a->done);
+            }
+        }
+    }
+    return NULL;
+}
+
+// How long the registration waits for the GPUs to answer. A healthy device makes its queue in well under a
+// millisecond (Intel UHD 630: 0.5 ms, IntelMac 2026-12-05 03:53Z, measured beside a wedged Radeon that never
+// answered), and a hung one never comes back, so the bound sits 4000x above healthy and still costs a cold
+// start two seconds at most, once, only when a device is asleep or wedged.
+static const double GGML_METAL_DEVICE_ANSWER_BOUND_MS = 2000.0;
+
+static NSArray<id<MTLDevice>>       * g_metal_phys_devices = nil;
+static NSArray<id<MTLCommandQueue>> * g_metal_phys_queues  = nil;
+
+static void ggml_metal_phys_resolve(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // owned by the worker for as long as it lives; a worker stuck in the driver never frees it, on purpose
+        struct ggml_metal_phys_answer * a = calloc(1, sizeof(*a));
+        a->lock = [NSLock new];
+        a->done = dispatch_semaphore_create(0);
+
+        const double t0 = ggml_metal_now_ms();
+        pthread_t worker;
+        if (pthread_create(&worker, NULL, ggml_metal_phys_worker, a) != 0) {
+            GGML_LOG_ERROR("%s: cannot start the device worker thread; no Metal device is registered\n", __func__);
+            g_metal_phys_devices = [NSArray new];
+            g_metal_phys_queues  = [NSArray new];
+            return;
+        }
+        pthread_detach(worker);
+        const long late = dispatch_semaphore_wait(a->done,
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t) (GGML_METAL_DEVICE_ANSWER_BOUND_MS * NSEC_PER_MSEC)));
+
+        // what answered, in enumeration order; a device still in its driver keeps its slot empty
+        NSMutableArray<id<MTLDevice>>       * devices = [NSMutableArray new];
+        NSMutableArray<id<MTLCommandQueue>> * queues  = [NSMutableArray new];
+        [a->lock lock];
+        for (int i = 0; i < a->n; ++i) {
+            if (a->queues[i] == nil) {
+                continue;
+            }
+            [devices addObject:a->devices[i]];
+            [queues  addObject:a->queues[i]];
+            GGML_LOG_INFO("%s: %s answered in %.1f ms\n", __func__, a->devices[i].name.UTF8String, a->open_ms[i]);
+        }
+        [a->lock unlock];
+        g_metal_phys_devices = devices;
+        g_metal_phys_queues  = queues;
+        if (late != 0) {
+            GGML_LOG_WARN("%s: a Metal device did not answer within %.0f ms (asleep under automatic graphics switching, "
+                          "or wedged in its driver): %d device(s) registered after %.0f ms, the rest left to their driver\n",
+                          __func__, GGML_METAL_DEVICE_ANSWER_BOUND_MS, (int) g_metal_phys_devices.count,
+                          ggml_metal_now_ms() - t0);
+        }
     });
-    return res;
+}
+
+static NSArray<id<MTLDevice>> * ggml_metal_devices_phys(void) {
+    ggml_metal_phys_resolve();
+    return g_metal_phys_devices;
 }
 
 int ggml_metal_device_count_phys(void) {
@@ -1214,6 +1341,11 @@ ggml_metal_device_t ggml_metal_device_init(int device, int phys, int n_devices) 
         if (dev->mtl_device == nil) {
             NSArray<id<MTLDevice>> * physical = ggml_metal_devices_phys();
             dev->mtl_device = phys < (int) physical.count ? [physical[phys] retain] : nil;
+            // the physical device's queue was made when it answered (ggml_metal_phys_resolve); a virtual device
+            // (GGML_METAL_DEVICES) on the same GPU makes its own at first open, as before
+            if (dev->mtl_device && device == phys) {
+                dev->mtl_queue = [g_metal_phys_queues[phys] retain];
+            }
 
             if (dev->mtl_device) {
                 dev->open_lock = [NSLock new];
@@ -1494,7 +1626,10 @@ static void ggml_metal_device_open(ggml_metal_device_t dev) {
 
         GGML_LOG_INFO("%s: opening %s (%s)\n", __func__, dev->props.name, dev->props.desc);
 
-        dev->mtl_queue = [dev->mtl_device newCommandQueue];
+        if (dev->mtl_queue == nil) {
+            // a virtual device: its physical GPU answered at registration, so this cannot hang
+            dev->mtl_queue = [dev->mtl_device newCommandQueue];
+        }
         if (dev->mtl_queue == nil) {
             GGML_LOG_ERROR("%s: error: failed to create command queue\n", __func__);
         }

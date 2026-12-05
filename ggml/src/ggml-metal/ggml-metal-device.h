@@ -343,6 +343,9 @@ void ggml_metal_event_encode_signal(ggml_metal_event_t ev, ggml_metal_cmd_buf_t 
 void ggml_metal_event_encode_wait  (ggml_metal_event_t ev, ggml_metal_cmd_buf_t cmd_buf);
 
 // the physical GPUs, the system default first
+// physical GPUs plus the virtual devices GGML_METAL_DEVICES emulates on the system default
+#define GGML_METAL_MAX_DEVICES 16
+
 int ggml_metal_device_count_phys(void);
 
 // `device` is the backend device index; `phys` the physical GPU it runs on; `n_devices` the virtual
